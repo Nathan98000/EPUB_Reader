@@ -1,0 +1,180 @@
+import Foundation
+import EPUBCore
+import Observation
+
+/// Library state, global pronunciation rules, bookmarks, and book opening.
+@Observable
+final class AppModel {
+    private(set) var books: [BookRecord] = []
+    private(set) var globalPronunciations: [PronunciationRule] = []
+    private(set) var bookmarks: [Bookmark] = []
+
+    /// The currently open book, if any.
+    var openBook: OpenBook?
+
+    /// A user-visible, non-fatal notice (import errors, voice fallback, …).
+    var notice: String?
+
+    private let importer = BookImporter()
+
+    init() {
+        AppPaths.ensureDirectoriesExist()
+        books = JSONStore.load([BookRecord].self, from: AppPaths.libraryFile) ?? []
+        globalPronunciations = JSONStore.load([PronunciationRule].self, from: AppPaths.pronunciationsFile) ?? []
+        bookmarks = JSONStore.load([Bookmark].self, from: AppPaths.bookmarksFile) ?? []
+    }
+
+    // MARK: - Import / remove
+
+    func importBooks(from urls: [URL]) {
+        var failures: [String] = []
+        for url in urls {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let record = try importer.importBook(from: url)
+                books.append(record)
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+        saveLibrary()
+        if !failures.isEmpty {
+            notice = failures.joined(separator: "\n")
+        }
+    }
+
+    /// Removes the library entry and the app's managed copies.
+    /// The user's original file is never touched.
+    func removeBook(_ record: BookRecord) {
+        importer.removeManagedFiles(for: record)
+        books.removeAll { $0.id == record.id }
+        bookmarks.removeAll { $0.bookID == record.id }
+        saveLibrary()
+        saveBookmarks()
+    }
+
+    // MARK: - Open / close
+
+    func open(_ record: BookRecord) async {
+        do {
+            let parsed = try await Task.detached(priority: .userInitiated) {
+                try BookImporter().openBook(record)
+            }.value
+            var updated = record
+            updated.lastOpenedDate = .now
+            update(record: updated)
+            openBook = OpenBook(record: updated, parsed: parsed)
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    func closeBook() {
+        openBook = nil
+    }
+
+    // MARK: - Record updates
+
+    func update(record: BookRecord) {
+        if let index = books.firstIndex(where: { $0.id == record.id }) {
+            books[index] = record
+            saveLibrary()
+        }
+    }
+
+    func savePosition(_ position: TextPosition, progress: Double, for bookID: UUID) {
+        guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
+        books[index].position = position
+        books[index].progress = progress
+        saveLibrary()
+    }
+
+    // MARK: - Pronunciations
+
+    func addGlobalPronunciation(_ rule: PronunciationRule) {
+        globalPronunciations.append(rule)
+        savePronunciations()
+    }
+
+    func updateGlobalPronunciation(_ rule: PronunciationRule) {
+        if let index = globalPronunciations.firstIndex(where: { $0.id == rule.id }) {
+            globalPronunciations[index] = rule
+            savePronunciations()
+        }
+    }
+
+    func removeGlobalPronunciations(at offsets: IndexSet) {
+        globalPronunciations.remove(atOffsets: offsets)
+        savePronunciations()
+    }
+
+    func addBookPronunciation(_ rule: PronunciationRule, bookID: UUID) {
+        guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
+        books[index].pronunciationRules.append(rule)
+        saveLibrary()
+        refreshOpenBookRecord()
+    }
+
+    func removeBookPronunciation(_ rule: PronunciationRule, bookID: UUID) {
+        guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
+        books[index].pronunciationRules.removeAll { $0.id == rule.id }
+        saveLibrary()
+        refreshOpenBookRecord()
+    }
+
+    /// Effective rules for a book: per-book overrides global on the same term.
+    func effectiveRules(for record: BookRecord) -> [PronunciationRule] {
+        let bookWritten = Set(record.pronunciationRules.map { $0.written.lowercased() })
+        let globals = globalPronunciations.filter { !bookWritten.contains($0.written.lowercased()) }
+        return record.pronunciationRules + globals
+    }
+
+    private func refreshOpenBookRecord() {
+        if let open = openBook, let updated = books.first(where: { $0.id == open.record.id }) {
+            openBook?.record = updated
+        }
+    }
+
+    // MARK: - Bookmarks
+
+    func addBookmark(_ bookmark: Bookmark) {
+        bookmarks.append(bookmark)
+        saveBookmarks()
+    }
+
+    func removeBookmark(_ bookmark: Bookmark) {
+        bookmarks.removeAll { $0.id == bookmark.id }
+        saveBookmarks()
+    }
+
+    func bookmarks(for bookID: UUID) -> [Bookmark] {
+        bookmarks.filter { $0.bookID == bookID }.sorted { $0.createdDate > $1.createdDate }
+    }
+
+    // MARK: - Persistence
+
+    private func saveLibrary() {
+        try? JSONStore.save(books, to: AppPaths.libraryFile)
+    }
+
+    private func savePronunciations() {
+        try? JSONStore.save(globalPronunciations, to: AppPaths.pronunciationsFile)
+    }
+
+    private func saveBookmarks() {
+        try? JSONStore.save(bookmarks, to: AppPaths.bookmarksFile)
+    }
+}
+
+/// A book that is currently open in the reader.
+@Observable
+final class OpenBook {
+    var record: BookRecord
+    let parsed: ParsedBook
+
+    init(record: BookRecord, parsed: ParsedBook) {
+        self.record = record
+        self.parsed = parsed
+    }
+}
