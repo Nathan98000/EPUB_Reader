@@ -20,7 +20,13 @@ public struct ChapterContentParser: Sendable {
 
         var blocks = collector.blocks
         for i in blocks.indices where blocks[i].sentences.isEmpty {
-            blocks[i].sentences = segmenter.segment(blocks[i].text)
+            // Segment linguistically: footnote/annotation markers must not
+            // obscure sentence boundaries, while display ranges keep covering
+            // the visible text.
+            blocks[i].sentences = segmenter.segment(
+                blocks[i].text,
+                excludingUTF16Ranges: blocks[i].noteMarkerRanges
+            )
         }
         return blocks
     }

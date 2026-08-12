@@ -63,6 +63,25 @@ Sources/
   → ParsedBook (immutable value type)
 ```
 
+### Text representations
+
+The system distinguishes three representations of the same content, with
+explicit mappings between them:
+
+1. **Display text** (`Block.text` + `Sentence.range`) — what the user sees;
+   never mutated. Footnote/annotation markers (`<sup>`, noteref anchors,
+   symbol markers) remain visible, styled as superscripts.
+2. **Linguistic segmentation text** — display text with annotation-marker
+   ranges excised, used only to find sentence boundaries
+   (`SentenceSegmenter.segment(_:excludingUTF16Ranges:)`). Boundaries are
+   mapped back to display coordinates: a sentence starting at a marker starts
+   after it, one ending at a marker ends before it, and markers inside a
+   sentence stay inside its display range. This is why "First sentence.¹
+   Second sentence." highlights as two sentences while "the result² was…"
+   stays one.
+3. **Speech text** (`SpeechItem.speechText`) — the skip-filtered,
+   pronunciation-substituted, normalized string sent to the synthesizer.
+
 ### Speech (playback)
 
 ```
@@ -116,19 +135,33 @@ saved on every pause/stop/jump and throttled (3 s) during playback.
 ## Rendering and highlighting
 
 The reader has two presentation modes sharing the same block rendering and
-the same semantic cursor:
+the same semantic cursor. **Auto-Advance** (persisted; migrated from the old
+"Follow Narration" key) controls viewport movement only — playback,
+highlighting, and persistence always continue underneath.
 
-- **Continuous** shows one chapter at a time in a `LazyVStack`. With Follow
-  Narration on, it scrolls only when the active block is off-screen, and
-  yields for a few seconds after any manual scroll so it never fights the
-  user.
-- **Paged** performs real pagination: an invisible measuring pass renders
-  every block of the chapter at the actual content width and reports heights
-  through a `PreferenceKey`; blocks are partitioned greedily into
-  viewport-sized pages, and each page renders only its own blocks with a push
-  transition between pages. Narration advances pages automatically when
-  Follow Narration is on. Blocks are never split across pages (a
-  taller-than-page block clips; acceptable at sane font sizes).
+- **Continuous** shows one chapter at a time in a `LazyVStack`. Each block
+  reports its frame in the scroll view's bounds space via a `PreferenceKey`;
+  the pure `ScrollFollowPolicy` decides whether the active block has left the
+  comfortable reading zone (leave the viewport alone while it's comfortably
+  visible; scroll to the upper third when it approaches the bottom). Manual
+  scrolling (NSEvent scroll-wheel monitor) suspends following for ~3 s;
+  explicit playback/navigation actions (play, TOC, search, bookmarks, Return
+  to Playback) resume it immediately.
+- **Paged** performs sentence-granular pagination: an invisible measuring
+  pass renders every block at the actual content width (image blocks always
+  render a measurable placeholder); blocks taller than a page are split at
+  sentence boundaries using TextKit run measurement with a safety margin.
+  `ChapterPaginator.pageIndex(of:)` gives **every sentence a deterministic
+  page** — the mapping the reader uses for display. The displayed page is
+  derived from the cursor through `PageFollowPolicy` when Auto-Advance is on
+  (manual page turns hold the view for ~8 s); with Auto-Advance off, pages
+  move only by hand within a chapter (a chapter transition necessarily
+  re-renders the new chapter at its first page). Opening a book always
+  reveals the saved position's page once. Page state updates immediately;
+  only the visual push transition animates, so narration is never delayed.
+
+Both modes resolve the same `TextPosition`, so switching modes preserves the
+active sentence exactly.
 
 Each block renders as one `Text` with an `AttributedString`:
 

@@ -1,20 +1,35 @@
+import AppKit
 import EPUBCore
 import SwiftUI
 
-/// Paged reading mode with genuine pagination: block heights are measured at
-/// the actual reader width, blocks are partitioned into viewport-sized pages,
-/// and each page renders only its own blocks. Page turns use a push
-/// transition. The page shown is derived from the same semantic cursor as the
-/// continuous mode, so switching modes preserves the position.
+/// Paged reading mode with sentence-granular pagination.
+///
+/// Whole-block heights come from an invisible measuring pass rendering the
+/// real BlockViews; blocks taller than a page are split at sentence
+/// boundaries (run heights measured with TextKit at the same width/font, with
+/// a safety margin). The result is the invariant the reader relies on:
+/// **every sentence has a deterministic page** (`ChapterPaginator.pageIndex`).
+///
+/// The displayed page is *derived* from the authoritative playback cursor
+/// whenever Auto-Advance is on (`PageFollowPolicy`); manual page turns hold
+/// the view briefly, and explicit navigation always re-syncs. With
+/// Auto-Advance off, pages move only by hand while playback continues
+/// underneath.
 struct PagedReaderView: View {
     let openBook: OpenBook
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
 
-    @State private var layout = PageLayout()
+    @State private var layout = PageLayoutState()
     @State private var measuredHeights: [Int: Double] = [:]
-    @State private var pageIndex = 0
+    @State private var displayedPage = 0
     @State private var turnDirection: Edge = .trailing
+    /// The first completed layout reveals the cursor's page regardless of
+    /// Auto-Advance (opening a book at a saved position must show it).
+    @State private var hasRevealedInitialPage = false
+    /// Set by manual page turns; suspends Auto-Advance until it expires or
+    /// an explicit playback/navigation action occurs.
+    @State private var manualHoldUntil = Date.distantPast
 
     private var chapterIndex: Int {
         player.displayedChapterIndex(in: openBook)
@@ -27,27 +42,21 @@ struct PagedReaderView: View {
             let pageHeight = max(geometry.size.height - 72, 200)
 
             ZStack {
-                // Render only a layout computed for the chapter on screen.
-                if layout.chapterIndex == chapter.index, layout.pages.indices.contains(pageIndex) {
+                if layout.chapterIndex == chapter.index, layout.pages.indices.contains(displayedPage) {
                     PageColumn(
                         chapter: chapter,
-                        blockIndices: layout.pages[pageIndex],
+                        slices: layout.pages[displayedPage],
                         resourceRoot: openBook.parsed.resourceRoot,
                         blockSpacing: blockSpacing
                     )
                     .frame(width: contentWidth, height: pageHeight, alignment: .top)
                     .clipped()
-                    .id("\(chapterIndex)-\(pageIndex)")
+                    .id("\(chapterIndex)-\(displayedPage)")
                     .transition(.push(from: turnDirection))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                // Invisible measuring pass: renders every block at the actual
-                // content width and records its height (highlight changes only
-                // repaint backgrounds, so measured heights stay valid). Kept
-                // zero-height so it never affects layout; opacity(0) rather
-                // than hidden() because hidden views skip geometry callbacks.
                 MeasuringColumn(
                     chapter: chapter,
                     resourceRoot: openBook.parsed.resourceRoot,
@@ -58,7 +67,7 @@ struct PagedReaderView: View {
                     // writes are discarded; defer to the next runloop tick.
                     Task { @MainActor in
                         measuredHeights = heights
-                        relayout(chapter: chapter, heights: heights, pageHeight: pageHeight)
+                        relayout(chapter: chapter, heights: heights, pageHeight: pageHeight, contentWidth: contentWidth)
                     }
                 }
                 .frame(width: contentWidth, height: 0, alignment: .top)
@@ -76,154 +85,249 @@ struct PagedReaderView: View {
             }
             .overlay(alignment: .bottom) {
                 if layout.pages.count > 1 {
-                    Text("\(pageIndex + 1) of \(layout.pages.count)")
+                    Text("\(displayedPage + 1) of \(layout.pages.count)")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .monospacedDigit()
                         .padding(.bottom, 4)
-                        .accessibilityLabel("Page \(pageIndex + 1) of \(layout.pages.count)")
+                        .accessibilityLabel("Page \(displayedPage + 1) of \(layout.pages.count)")
                 }
             }
             .onChange(of: geometry.size) {
-                relayout(chapter: chapter, heights: measuredHeights, pageHeight: pageHeight)
+                relayout(chapter: chapter, heights: measuredHeights, pageHeight: pageHeight, contentWidth: contentWidth)
+            }
+            .onChange(of: settings.fontSize) {
+                // Fonts change block heights; measurements will stream in and
+                // trigger relayout, but drop the stale layout immediately.
+                layout = PageLayoutState()
             }
         }
-        .onChange(of: player.currentPosition) { _, newPosition in
-            followPlayback(to: newPosition)
+        .onChange(of: player.currentPosition) {
+            reconcile(userInitiated: false)
         }
         .onChange(of: player.scrollRequestID) {
-            showCursorPage(animated: true)
+            manualHoldUntil = .distantPast
+            reconcile(userInitiated: true)
+        }
+        .onChange(of: settings.autoAdvance) { _, enabled in
+            if enabled {
+                manualHoldUntil = .distantPast
+                reconcile(userInitiated: false)
+            }
         }
         .onChange(of: chapterIndex) {
-            layout = PageLayout()
+            layout = PageLayoutState()
             measuredHeights = [:]
-            pageIndex = 0
+            displayedPage = 0
         }
     }
 
     private var blockSpacing: Double { settings.fontSize * 0.85 }
 
     private var canGoBack: Bool {
-        pageIndex > 0 || chapterIndex > 0
+        displayedPage > 0 || chapterIndex > 0
     }
 
     private var canGoForward: Bool {
-        pageIndex + 1 < layout.pages.count || chapterIndex + 1 < openBook.parsed.chapters.count
+        displayedPage + 1 < layout.pages.count || chapterIndex + 1 < openBook.parsed.chapters.count
+    }
+
+    /// The page containing the authoritative cursor, in the current layout.
+    private var cursorPage: Int? {
+        guard let position = player.currentPosition,
+              position.chapterIndex == chapterIndex,
+              layout.chapterIndex == chapterIndex
+        else { return nil }
+        return ChapterPaginator.pageIndex(of: position, in: layout.pages)
     }
 
     // MARK: - Pagination
 
-    private func relayout(chapter: Chapter, heights: [Int: Double], pageHeight: Double) {
+    private func relayout(chapter: Chapter, heights: [Int: Double], pageHeight: Double, contentWidth: Double) {
         if CommandLine.arguments.contains("--debug-paged") {
-            FileHandle.standardError.write(Data("[paged] relayout chapter=\(chapter.index) heights=\(heights.count)/\(chapter.blocks.count) pageHeight=\(pageHeight)\n".utf8))
+            let missing = chapter.blocks.indices.filter { heights[$0] == nil }
+            FileHandle.standardError.write(Data("[paged] relayout chapter=\(chapter.index) (displayed \(chapterIndex)) heights=\(heights.count)/\(chapter.blocks.count) missing=\(missing.prefix(8)) pageHeight=\(pageHeight)\n".utf8))
         }
-        // Measurement completes asynchronously; by the time it lands, the
-        // displayed chapter may have changed (e.g. the restored reading
-        // position arriving right after launch). Never install a layout for a
-        // chapter that is no longer on screen — rendering chapter B with
-        // chapter A's page indices was the launch-crash regression.
-        guard chapter.index == chapterIndex else { return }
+        guard chapter.index == chapterIndex, pageHeight > 0 else { return }
+        guard chapter.blocks.indices.allSatisfy({ heights[$0] != nil }) else { return }
+
+        let blocks = chapter.blocks.indices.map {
+            ChapterPaginator.BlockLayout(
+                height: heights[$0] ?? 0,
+                sentenceCount: chapter.blocks[$0].sentences.count
+            )
+        }
+        let measurer = SentenceRunMeasurer(
+            chapter: chapter,
+            contentWidth: contentWidth,
+            fontSize: settings.fontSize
+        )
         let pages = ChapterPaginator.paginate(
-            blockHeights: heights,
-            blockCount: chapter.blocks.count,
+            blocks: blocks,
             pageHeight: pageHeight,
             spacing: blockSpacing
-        )
-        guard !pages.isEmpty else { return }
-        layout = PageLayout(
-            chapterIndex: chapter.index,
-            pages: pages,
-            pageOfBlock: ChapterPaginator.pageMap(of: pages)
-        )
-        if !layout.pages.indices.contains(pageIndex) {
-            pageIndex = max(layout.pages.count - 1, 0)
+        ) { blockIndex, sentences in
+            measurer.height(blockIndex: blockIndex, sentences: sentences)
         }
-        // Keep showing the cursor's page after a relayout.
-        showCursorPage(animated: false)
+        guard !pages.isEmpty else { return }
+        layout = PageLayoutState(chapterIndex: chapter.index, pages: pages)
+        // A fresh layout must immediately re-resolve the cursor's page:
+        // asynchronous pagination may finish after playback has advanced.
+        if !hasRevealedInitialPage {
+            hasRevealedInitialPage = true
+            reconcile(userInitiated: true)
+        } else {
+            reconcile(userInitiated: false, clampOnly: !settings.autoAdvance)
+        }
     }
 
-    // MARK: - Page turning
+    // MARK: - Page display reconciliation (single decision point)
+
+    /// Reconciles the displayed page with the cursor page via the pure
+    /// follow policy. `userInitiated` (explicit jumps) always reveals the
+    /// cursor page, regardless of Auto-Advance.
+    private func reconcile(userInitiated: Bool, clampOnly: Bool = false) {
+        guard layout.chapterIndex == chapterIndex, !layout.pages.isEmpty else { return }
+        let target: Int
+        if userInitiated, let cursorPage {
+            target = cursorPage
+        } else if clampOnly {
+            target = min(max(displayedPage, 0), layout.pages.count - 1)
+        } else {
+            target = PageFollowPolicy.displayedPage(
+                cursorPage: cursorPage,
+                currentPage: displayedPage,
+                pageCount: layout.pages.count,
+                autoAdvance: settings.autoAdvance,
+                manualHold: Date.now < manualHoldUntil
+            )
+        }
+        if target != displayedPage {
+            turn(to: target)
+        }
+    }
+
+    // MARK: - Manual page turning
 
     private func nextPage() {
-        if pageIndex + 1 < layout.pages.count {
-            turn(to: pageIndex + 1)
+        manualHoldUntil = Date(timeIntervalSinceNow: 8)
+        if displayedPage + 1 < layout.pages.count {
+            turn(to: displayedPage + 1)
         } else if chapterIndex + 1 < openBook.parsed.chapters.count {
-            // Crossing a chapter moves the cursor (both modes stay in sync).
             player.jumpToChapter(chapterIndex + 1)
         }
     }
 
     private func previousPage() {
-        if pageIndex > 0 {
-            turn(to: pageIndex - 1)
+        manualHoldUntil = Date(timeIntervalSinceNow: 8)
+        if displayedPage > 0 {
+            turn(to: displayedPage - 1)
         } else if chapterIndex > 0 {
             player.jumpToChapter(chapterIndex - 1)
         }
     }
 
+    /// The page state updates immediately; only the visual transition
+    /// animates, so narration is never delayed by the animation.
     private func turn(to newIndex: Int) {
-        turnDirection = newIndex > pageIndex ? .trailing : .leading
-        withAnimation(.easeInOut(duration: 0.28)) {
-            pageIndex = newIndex
-        }
-    }
-
-    /// Advance pages automatically as narration moves, when Follow is on.
-    private func followPlayback(to position: TextPosition?) {
-        guard settings.followNarration,
-              let position, position.chapterIndex == chapterIndex,
-              layout.chapterIndex == chapterIndex,
-              let target = layout.pageOfBlock[position.blockIndex],
-              target != pageIndex
-        else { return }
-        turn(to: target)
-    }
-
-    /// Explicit jumps always reveal the cursor's page.
-    private func showCursorPage(animated: Bool) {
-        guard let position = player.currentPosition,
-              position.chapterIndex == chapterIndex,
-              layout.chapterIndex == chapterIndex,
-              let target = layout.pageOfBlock[position.blockIndex],
-              target != pageIndex
-        else { return }
-        if animated {
-            turn(to: target)
-        } else {
-            pageIndex = target
+        turnDirection = newIndex > displayedPage ? .trailing : .leading
+        withAnimation(.easeInOut(duration: 0.25)) {
+            displayedPage = newIndex
         }
     }
 }
 
-/// Result of a pagination pass. `chapterIndex` records which chapter the
-/// page indices were computed for; consumers must not apply it to any other.
-private struct PageLayout {
+/// Result of a pagination pass, stamped with its chapter.
+private struct PageLayoutState {
     var chapterIndex: Int = -1
-    var pages: [[Int]] = []
-    var pageOfBlock: [Int: Int] = [:]
+    var pages: [[PageSlice]] = []
 }
 
-/// Renders one page's blocks (top-aligned column).
+/// Renders one page's slices (top-aligned column).
 private struct PageColumn: View {
     let chapter: Chapter
-    let blockIndices: [Int]
+    let slices: [PageSlice]
     let resourceRoot: URL
     let blockSpacing: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: blockSpacing) {
-            // Defensive filter: a stale index must never trap, even if a new
-            // layout/chapter mismatch is ever reintroduced upstream.
-            ForEach(blockIndices.filter { chapter.blocks.indices.contains($0) }, id: \.self) { blockIndex in
+            ForEach(validSlices, id: \.self) { slice in
                 BlockView(
-                    block: chapter.blocks[blockIndex],
-                    blockIndex: blockIndex,
+                    block: chapter.blocks[slice.blockIndex],
+                    blockIndex: slice.blockIndex,
                     chapterIndex: chapter.index,
-                    resourceRoot: resourceRoot
+                    resourceRoot: resourceRoot,
+                    sentenceSubrange: slice.sentenceRange
                 )
             }
             Spacer(minLength: 0)
         }
+    }
+
+    /// Stale indices must never trap, even if a layout/chapter mismatch is
+    /// ever reintroduced upstream.
+    private var validSlices: [PageSlice] {
+        slices.filter { chapter.blocks.indices.contains($0.blockIndex) }
+    }
+}
+
+/// TextKit-based height measurement for sentence runs of a block, used only
+/// to split blocks taller than a page. Includes a safety margin because
+/// SwiftUI's text layout can differ slightly from TextKit's.
+private final class SentenceRunMeasurer {
+    private let chapter: Chapter
+    private let contentWidth: Double
+    private let fontSize: Double
+    private var cache: [Key: Double] = [:]
+
+    private struct Key: Hashable {
+        var block: Int
+        var lo: Int
+        var hi: Int
+    }
+
+    init(chapter: Chapter, contentWidth: Double, fontSize: Double) {
+        self.chapter = chapter
+        self.contentWidth = contentWidth
+        self.fontSize = fontSize
+    }
+
+    func height(blockIndex: Int, sentences: Range<Int>) -> Double {
+        let key = Key(block: blockIndex, lo: sentences.lowerBound, hi: sentences.upperBound)
+        if let cached = cache[key] { return cached }
+        guard chapter.blocks.indices.contains(blockIndex) else { return .infinity }
+        let block = chapter.blocks[blockIndex]
+        guard sentences.lowerBound >= 0, sentences.upperBound <= block.sentences.count, !sentences.isEmpty else {
+            return .infinity
+        }
+        let startSentence = block.sentences[sentences.lowerBound]
+        let endSentence = block.sentences[sentences.upperBound - 1]
+        let nsText = block.text as NSString
+        let start = startSentence.range.location
+        let end = endSentence.range.location + endSentence.range.length
+        guard end > start, end <= nsText.length else { return .infinity }
+        let text = nsText.substring(with: NSRange(location: start, length: end - start))
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = fontSize * 0.42
+        let descriptor = NSFontDescriptor
+            .preferredFontDescriptor(forTextStyle: .body)
+            .withDesign(.serif) ?? NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body)
+        let font = NSFont(descriptor: descriptor, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
+        let attributed = NSAttributedString(string: text, attributes: [
+            .font: font,
+            .paragraphStyle: paragraph,
+        ])
+        let bounds = attributed.boundingRect(
+            with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        // Generous margin absorbs SwiftUI/TextKit metric differences:
+        // overflowing a page clips text, underfilling only wastes space.
+        let height = bounds.height * 1.12 + fontSize * 1.5
+        cache[key] = height
+        return height
     }
 }
 
@@ -234,8 +338,6 @@ private struct MeasuringColumn: View {
     let contentWidth: Double
     let blockSpacing: Double
     let onMeasured: ([Int: Double]) -> Void
-
-    @State private var heights: [Int: Double] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: blockSpacing) {
@@ -259,14 +361,19 @@ private struct MeasuringColumn: View {
         .frame(width: contentWidth)
         .fixedSize(horizontal: false, vertical: true)
         .onPreferenceChange(BlockHeightsKey.self) { heights in
-            if CommandLine.arguments.contains("--debug-paged") {
-                FileHandle.standardError.write(Data("[paged] measured \(heights.count)/\(chapter.blocks.count) blocks\n".utf8))
-            }
             if heights.count >= chapter.blocks.count {
                 onMeasured(heights)
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Aggregates per-block measured heights in a single layout pass.
+private struct BlockHeightsKey: PreferenceKey {
+    static let defaultValue: [Int: Double] = [:]
+    static func reduce(value: inout [Int: Double], nextValue: () -> [Int: Double]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
@@ -295,13 +402,5 @@ private struct PageTurnButton: View {
         .padding(.horizontal, 10)
         .onHover { hovering = $0 }
         .help(direction == .next ? "Next page" : "Previous page")
-    }
-}
-
-/// Aggregates per-block measured heights in a single layout pass.
-private struct BlockHeightsKey: PreferenceKey {
-    static let defaultValue: [Int: Double] = [:]
-    static func reduce(value: inout [Int: Double], nextValue: () -> [Int: Double]) {
-        value.merge(nextValue()) { _, new in new }
     }
 }

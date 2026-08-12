@@ -51,8 +51,10 @@ final class AppSettings {
     var readerWidth: Double { didSet { save() } }
     var appearance: AppearanceMode { didSet { save() } }
     var skipSettings: SkipSettings { didSet { save() } }
-    /// When true, the reader keeps the narrated sentence visible automatically.
-    var followNarration: Bool { didSet { save() } }
+    /// Auto-Advance: when true, the reader keeps the narrated sentence
+    /// visible automatically — scrolling in Continuous mode, turning pages in
+    /// Paged mode. Viewport movement only; never affects playback.
+    var autoAdvance: Bool { didSet { save() } }
     var readingMode: ReadingMode { didSet { save() } }
 
     static let speedPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
@@ -77,7 +79,16 @@ final class AppSettings {
         } else {
             skipSettings = SkipSettings()
         }
-        followNarration = defaults.object(forKey: "followNarration") as? Bool ?? true
+        // "Auto-Advance" was previously named "Follow Narration"; migrate the
+        // persisted value so existing users keep their preference.
+        if let current = defaults.object(forKey: "autoAdvance") as? Bool {
+            autoAdvance = current
+        } else if let legacy = defaults.object(forKey: "followNarration") as? Bool {
+            autoAdvance = legacy
+            defaults.removeObject(forKey: "followNarration")
+        } else {
+            autoAdvance = true
+        }
         readingMode = ReadingMode(rawValue: defaults.string(forKey: "readingMode") ?? "") ?? .continuous
         suppressSave = false
     }
@@ -95,7 +106,7 @@ final class AppSettings {
         if let data = try? JSONEncoder().encode(skipSettings) {
             defaults.set(data, forKey: "skipSettings")
         }
-        defaults.set(followNarration, forKey: "followNarration")
+        defaults.set(autoAdvance, forKey: "autoAdvance")
         defaults.set(readingMode.rawValue, forKey: "readingMode")
     }
 }

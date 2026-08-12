@@ -49,7 +49,7 @@ final class PlayerModel {
     private(set) var sleepTimerActive: SleepTimerOption?
 
     /// Bumped when the user explicitly jumps, so the reader scrolls/pages
-    /// even when Follow Narration is off.
+    /// even when Auto-Advance is off.
     private(set) var scrollRequestID = 0
 
     private let engine = SpeechEngine()

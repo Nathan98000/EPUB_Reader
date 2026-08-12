@@ -29,6 +29,10 @@ struct RootView: View {
             if CommandLine.arguments.contains("--self-test") {
                 await SelfTestRunner.run(appModel: appModel, settings: settings, player: player)
             }
+            if CommandLine.arguments.contains("--auto-play") {
+                try? await Task.sleep(for: .seconds(2))
+                player.play()
+            }
         }
     }
 

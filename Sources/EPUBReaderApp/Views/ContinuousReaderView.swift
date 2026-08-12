@@ -2,17 +2,27 @@ import AppKit
 import EPUBCore
 import SwiftUI
 
-/// Vertically scrolling reading mode, kept in sync with playback.
+/// Vertically scrolling reading mode.
+///
+/// Auto-Advance uses real geometry, not appearance heuristics: each block
+/// reports its frame in the scroll view's bounds space, and the pure
+/// `ScrollFollowPolicy` decides whether the active block has left the
+/// comfortable reading zone. Manual scrolling suspends following for a few
+/// seconds; explicit playback/navigation actions resume it immediately.
 struct ContinuousReaderView: View {
     let openBook: OpenBook
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
 
-    @State private var visibleBlocks: Set<Int> = []
+    /// Block frames in the scroll view's bounds coordinate space.
+    @State private var blockFrames: [Int: CGRect] = [:]
+    @State private var viewportSize: CGSize = .zero
     /// Most recent user-initiated scroll; auto-follow yields to it briefly so
     /// deliberate scrolling isn't fought by narration tracking.
     @State private var lastManualScroll = Date.distantPast
     @State private var scrollMonitor: Any?
+
+    private static let scrollSpace = "readerScroll"
 
     private var chapterIndex: Int {
         player.displayedChapterIndex(in: openBook)
@@ -37,14 +47,32 @@ struct ContinuousReaderView: View {
                             resourceRoot: openBook.parsed.resourceRoot
                         )
                         .id(blockIndex)
-                        .onAppear { visibleBlocks.insert(blockIndex) }
-                        .onDisappear { visibleBlocks.remove(blockIndex) }
+                        .background(
+                            GeometryReader { blockProxy in
+                                Color.clear.preference(
+                                    key: BlockFramesKey.self,
+                                    value: [blockIndex: blockProxy.frame(in: .named(Self.scrollSpace))]
+                                )
+                            }
+                        )
+                        .onDisappear {
+                            blockFrames[blockIndex] = nil
+                        }
                     }
                 }
                 .frame(maxWidth: settings.readerWidth)
                 .padding(.horizontal, 48)
                 .padding(.vertical, 40)
                 .frame(maxWidth: .infinity)
+            }
+            .coordinateSpace(name: Self.scrollSpace)
+            .onPreferenceChange(BlockFramesKey.self) { frames in
+                blockFrames.merge(frames) { _, new in new }
+            }
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { size in
+                viewportSize = size
             }
             .scrollIndicators(.automatic)
             .onChange(of: player.currentPosition) { _, newPosition in
@@ -53,8 +81,15 @@ struct ContinuousReaderView: View {
             .onChange(of: player.scrollRequestID) {
                 scrollToCursor(proxy: proxy, animated: true)
             }
+            .onChange(of: player.state) { _, newState in
+                // An explicit playback action (play/pause) ends a manual-scroll
+                // suspension, per the documented Auto-Advance behavior.
+                if newState == .playing {
+                    lastManualScroll = .distantPast
+                }
+            }
             .onChange(of: chapterIndex) {
-                visibleBlocks.removeAll()
+                blockFrames.removeAll()
                 proxy.scrollTo(-1, anchor: .top)
             }
             .task {
@@ -74,27 +109,31 @@ struct ContinuousReaderView: View {
         }
     }
 
-    // MARK: - Narration following
+    // MARK: - Auto-Advance
 
-    /// Follow the cursor only when enabled, the block is off-screen, and the
-    /// user hasn't just scrolled somewhere on purpose.
+    /// Scroll only when Auto-Advance is on, the active block has left the
+    /// comfortable zone, and the user isn't mid-manual-scroll.
     private func followPlayback(to position: TextPosition?, proxy: ScrollViewProxy) {
-        guard settings.followNarration,
+        guard settings.autoAdvance,
               let position, position.chapterIndex == chapterIndex,
-              !visibleBlocks.contains(position.blockIndex),
               Date.now.timeIntervalSince(lastManualScroll) > 3.0
         else { return }
-        withAnimation(.easeInOut(duration: 0.3)) {
-            proxy.scrollTo(position.blockIndex, anchor: .center)
+        let viewport = CGRect(origin: .zero, size: viewportSize)
+        guard viewportSize.height > 0 else { return }
+        if ScrollFollowPolicy.shouldScroll(blockFrame: blockFrames[position.blockIndex], viewport: viewport) {
+            withAnimation(.easeInOut(duration: 0.3)) {
+                proxy.scrollTo(position.blockIndex, anchor: UnitPoint(x: 0, y: 0.25))
+            }
         }
     }
 
-    /// Explicit jumps (TOC, search, bookmarks, Return to Playback) always scroll.
+    /// Explicit jumps (TOC, search, bookmarks, Return to Playback) always
+    /// scroll, regardless of Auto-Advance.
     private func scrollToCursor(proxy: ScrollViewProxy, animated: Bool) {
         guard let position = player.currentPosition, position.chapterIndex == chapterIndex else { return }
         lastManualScroll = .distantPast
         withAnimation(animated ? .easeInOut(duration: 0.3) : nil) {
-            proxy.scrollTo(position.blockIndex, anchor: .center)
+            proxy.scrollTo(position.blockIndex, anchor: UnitPoint(x: 0, y: 0.25))
         }
     }
 
@@ -113,5 +152,13 @@ struct ContinuousReaderView: View {
             NSEvent.removeMonitor(scrollMonitor)
         }
         scrollMonitor = nil
+    }
+}
+
+/// Aggregates block frames (scroll-space coordinates) per layout pass.
+private struct BlockFramesKey: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }

@@ -7,6 +7,9 @@ struct BlockView: View {
     let blockIndex: Int
     let chapterIndex: Int
     let resourceRoot: URL
+    /// When set, renders only these consecutive sentences of the block —
+    /// used by the paged reader to split blocks taller than a page.
+    var sentenceSubrange: Range<Int>? = nil
 
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
@@ -30,6 +33,10 @@ struct BlockView: View {
         Text(attributedText)
             .font(font)
             .lineSpacing(settings.fontSize * 0.42)
+            // Never compress: if a page's content overruns its fixed frame,
+            // the page must clip at the bottom, not squeeze every block and
+            // truncate text with ellipses.
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, leadingInset)
             .overlay(alignment: .leading) {
@@ -105,6 +112,20 @@ struct BlockView: View {
                 attributed[range].backgroundColor = highlightColor
             }
         }
+
+        // Partial rendering for page slices: slice the fully-attributed text
+        // so links, highlights, and marker styling stay aligned.
+        if let subrange = sentenceSubrange,
+           !block.sentences.isEmpty,
+           subrange.lowerBound >= 0, subrange.upperBound <= block.sentences.count,
+           !subrange.isEmpty {
+            let startUTF16 = block.sentences[subrange.lowerBound].range.location
+            let endSentence = block.sentences[subrange.upperBound - 1]
+            let endUTF16 = endSentence.range.location + endSentence.range.length
+            if let sliceRange = Range(NSRange(location: startUTF16, length: endUTF16 - startUTF16), in: attributed) {
+                return AttributedString(attributed[sliceRange])
+            }
+        }
         return attributed
     }
 
@@ -113,7 +134,11 @@ struct BlockView: View {
     }
 
     private func readFromHere() {
-        player.playFrom(TextPosition(chapterIndex: chapterIndex, blockIndex: blockIndex, sentenceIndex: 0))
+        player.playFrom(TextPosition(
+            chapterIndex: chapterIndex,
+            blockIndex: blockIndex,
+            sentenceIndex: sentenceSubrange?.lowerBound ?? 0
+        ))
     }
 
     private func bookmarkHere() {
@@ -143,6 +168,13 @@ struct BlockImageView: View {
                     .clipShape(.rect(cornerRadius: 4))
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel(altText ?? "Book illustration")
+            } else {
+                // Never render as an empty view: zero-size views skip layout
+                // entirely, which starves the paged reader's measuring pass
+                // (its geometry preference would never report a height).
+                Color.clear
+                    .frame(height: 1)
+                    .frame(maxWidth: .infinity)
             }
         }
         .task(id: imagePath) {

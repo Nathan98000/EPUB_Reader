@@ -83,7 +83,7 @@ struct PlaybackBar: View {
             Button("Next Paragraph", systemImage: "arrow.down.to.line", action: player.nextParagraph)
                 .keyboardShortcut(.rightArrow, modifiers: .option)
             Divider()
-            followNarrationToggle
+            autoAdvanceToggle
             readingModePicker
             highlightPicker
             sleepTimerMenu
@@ -93,9 +93,9 @@ struct PlaybackBar: View {
         .fixedSize()
     }
 
-    private var followNarrationToggle: some View {
+    private var autoAdvanceToggle: some View {
         @Bindable var settings = settings
-        return Toggle("Follow Narration", isOn: $settings.followNarration)
+        return Toggle("Auto-Advance", isOn: $settings.autoAdvance)
     }
 
     private var readingModePicker: some View {

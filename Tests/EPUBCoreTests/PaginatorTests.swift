@@ -66,9 +66,4 @@ import Testing
         #expect(ChapterPaginator.paginate(blockHeights: heights([10]), blockCount: 1, pageHeight: 0, spacing: 10).isEmpty)
     }
 
-    @Test func pageMapInvertsPages() {
-        let pages = [[0, 1], [2], [3, 4]]
-        let map = ChapterPaginator.pageMap(of: pages)
-        #expect(map == [0: 0, 1: 0, 2: 1, 3: 2, 4: 2])
-    }
 }

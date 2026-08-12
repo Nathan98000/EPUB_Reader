@@ -50,8 +50,8 @@ struct PlaybackSettingsPane: View {
                 }
             }
             Toggle("Continue automatically between chapters", isOn: $settings.autoContinueChapters)
-            Toggle("Follow narration", isOn: $settings.followNarration)
-                .help("Keep the sentence being read visible automatically")
+            Toggle("Auto-Advance", isOn: $settings.autoAdvance)
+                .help("Automatically scroll or turn pages to keep the sentence being read visible")
         }
         .formStyle(.grouped)
     }

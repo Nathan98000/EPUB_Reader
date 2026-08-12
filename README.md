@@ -5,7 +5,7 @@ press Play, and listen to it like an audiobook while the text highlights and
 scrolls in sync — with no cloud services, no accounts, and no internet
 required.
 
-![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%2015%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Features
@@ -17,9 +17,9 @@ required.
 - **Two reading modes** — a continuous scrolling view and a genuinely
   paginated Paged mode with page-turn transitions; both share the same
   semantic reading position, so switching preserves your place
-- **Follow Narration** — optionally keep the spoken passage in view
-  automatically (scrolling or page-advancing); turn it off to browse freely
-  while listening
+- **Auto-Advance** — optionally keep the spoken passage in view automatically
+  (scrolling in Continuous mode, page-turning in Paged mode); turn it off to
+  browse freely while listening
 - **Local text-to-speech** — Apple's on-device voices via
   `AVSpeechSynthesizer`; pick any installed voice, 0.5×–4× speed
 - **Synchronized highlighting** — sentence or paragraph highlighting follows
@@ -47,7 +47,7 @@ works with Wi-Fi off.
 
 ## Building
 
-Requirements: macOS 14+, Xcode 26 (Swift 6.2+ toolchain).
+Requirements: macOS 15+, Xcode 26 (Swift 6.2+ toolchain).
 
 ```bash
 # Run directly

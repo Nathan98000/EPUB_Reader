@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "EPUBReader",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "EPUBCore", targets: ["EPUBCore"]),
         .executable(name: "EPUBReader", targets: ["EPUBReaderApp"]),

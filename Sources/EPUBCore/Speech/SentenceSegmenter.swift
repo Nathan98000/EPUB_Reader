@@ -6,6 +6,66 @@ import NaturalLanguage
 public struct SentenceSegmenter: Sendable {
     public init() {}
 
+    /// Splits display text into sentences, ignoring annotation markers
+    /// (footnote superscripts and similar) during linguistic segmentation.
+    ///
+    /// Markers are document annotations, not sentence text: "First.¹ Second."
+    /// must yield two sentences even though the marker sits between the
+    /// period and the next capital. Segmentation runs on a *linguistic* copy
+    /// of the text with the marker ranges removed, and the resulting sentence
+    /// boundaries are mapped back to display coordinates, so highlighting
+    /// still covers the visible text and nothing is deleted from the book.
+    ///
+    /// Mapping rules: a sentence *starting* at a marker boundary starts after
+    /// the marker (markers between sentences belong to neither); a sentence
+    /// *ending* at a marker boundary ends before it. Markers strictly inside
+    /// a sentence stay inside its display range.
+    public func segment(_ text: String, excludingUTF16Ranges markers: [NSRange]) -> [Sentence] {
+        let valid = markers
+            .filter { $0.length > 0 && $0.location >= 0 && $0.location + $0.length <= (text as NSString).length }
+            .sorted { $0.location < $1.location }
+        guard !valid.isEmpty else { return segment(text) }
+
+        // Linguistic copy with markers removed.
+        let nsText = NSMutableString(string: text)
+        for marker in valid.reversed() {
+            nsText.replaceCharacters(in: marker, with: "")
+        }
+        let linguistic = nsText as String
+
+        // Map a linguistic UTF-16 offset back to a display offset.
+        // `isEnd` controls the boundary rule at exact marker positions.
+        func displayOffset(_ linguisticOffset: Int, isEnd: Bool) -> Int {
+            var display = linguisticOffset
+            for marker in valid {
+                if isEnd ? (display > marker.location) : (display >= marker.location) {
+                    display += marker.length
+                } else {
+                    break
+                }
+            }
+            return display
+        }
+
+        let displayNS = text as NSString
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        return segment(linguistic).compactMap { sentence in
+            var start = displayOffset(sentence.range.location, isEnd: false)
+            var end = displayOffset(sentence.range.location + sentence.range.length, isEnd: true)
+            guard end > start, end <= displayNS.length else { return nil }
+            // Tighten whitespace edges so highlights stay snug.
+            while start < end, let scalar = Unicode.Scalar(displayNS.character(at: start)), whitespace.contains(scalar) {
+                start += 1
+            }
+            while end > start, let scalar = Unicode.Scalar(displayNS.character(at: end - 1)), whitespace.contains(scalar) {
+                end -= 1
+            }
+            guard end > start else { return nil }
+            let range = NSRange(location: start, length: end - start)
+            return Sentence(text: displayNS.substring(with: range), range: range)
+        }
+    }
+
     /// Splits `text` into sentences with UTF-16 ranges into `text`.
     public func segment(_ text: String) -> [Sentence] {
         guard !text.isEmpty else { return [] }
