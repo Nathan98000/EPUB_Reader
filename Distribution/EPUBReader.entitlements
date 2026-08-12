@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Mac App Store requires the App Sandbox. -->
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <!-- Read access to EPUBs the user picks (file importer / drag-and-drop).
+         The app copies them into its container immediately, so no
+         security-scoped bookmarks are needed for later reads. -->
+    <key>com.apple.security.files.user-selected.read-only</key>
+    <true/>
+</dict>
+</plist>

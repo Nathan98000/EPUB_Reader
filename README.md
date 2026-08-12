@@ -23,7 +23,7 @@ required.
 - **Local text-to-speech** — Apple's on-device voices via
   `AVSpeechSynthesizer`; pick any installed voice, 0.5×–4× speed
 - **Synchronized highlighting** — sentence or paragraph highlighting follows
-  narration; click any sentence to move playback there
+  narration; click a sentence to select it, then click it again to read from there
 - **Navigation** — sentence / paragraph / chapter skipping, a collapsible
   table of contents, in-book search, and bookmarks
 - **Position memory** — every book resumes exactly where you left off, even

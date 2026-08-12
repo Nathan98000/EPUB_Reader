@@ -1,4 +1,5 @@
 import AppKit
+import EPUBCore
 import SwiftUI
 
 @main
@@ -57,6 +58,34 @@ final class UIState {
     /// True while any text-entry surface is up, so plain-key menu shortcuts
     /// (Space, arrows) don't steal keystrokes from text fields.
     var textEntryActive = false
+
+    /// The sentence awaiting read-from-here confirmation (first click of the
+    /// two-click interaction). Ephemeral: never persisted, never affects
+    /// playback, expires automatically.
+    private(set) var pendingSelection: TextPosition?
+    private(set) var pendingSelectionDate = Date.distantPast
+    private var expiryTask: Task<Void, Never>?
+
+    var pendingSelectionAge: TimeInterval {
+        Date.now.timeIntervalSince(pendingSelectionDate)
+    }
+
+    func setPendingSelection(_ position: TextPosition?) {
+        pendingSelection = position
+        pendingSelectionDate = position == nil ? .distantPast : .now
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard position != nil else { return }
+        expiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ClickToReadGate.defaultTimeout))
+            guard !Task.isCancelled else { return }
+            self?.pendingSelection = nil
+        }
+    }
+
+    func clearPendingSelection() {
+        setPendingSelection(nil)
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

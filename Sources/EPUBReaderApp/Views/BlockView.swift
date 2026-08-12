@@ -13,6 +13,7 @@ struct BlockView: View {
 
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
+    @Environment(UIState.self) private var uiState
 
     var body: some View {
         switch block.kind {
@@ -105,11 +106,27 @@ struct BlockView: View {
             attributed.backgroundColor = highlightColor
         }
 
+        // Pending click-to-read selection: a subtle neutral treatment, clearly
+        // distinct from the accent-colored narration highlight. Skipped when
+        // it coincides with the narrated sentence (narration wins visually).
+        let pendingIndex: Int? = {
+            guard let pending = uiState.pendingSelection,
+                  pending.chapterIndex == chapterIndex,
+                  pending.blockIndex == blockIndex
+            else { return nil }
+            return pending.sentenceIndex
+        }()
+
         for (index, sentence) in block.sentences.enumerated() {
             guard let range = Range(sentence.range, in: attributed) else { continue }
             attributed[range].link = URL(string: "epubpos://\(chapterIndex)/\(blockIndex)/\(index)")
-            if isCurrentBlock, highlightSentence, index == currentSentenceIndex, player.state != .stopped {
+            let isNarrated = isCurrentBlock && index == currentSentenceIndex && player.state != .stopped
+            if isNarrated, highlightSentence {
                 attributed[range].backgroundColor = highlightColor
+            } else if index == pendingIndex {
+                attributed[range].backgroundColor = pendingSelectionColor
+                attributed[range].underlineStyle = .single
+                attributed[range].underlineColor = NSColor.secondaryLabelColor
             }
         }
 
@@ -131,6 +148,11 @@ struct BlockView: View {
 
     private var highlightColor: Color {
         .accentColor.opacity(0.24)
+    }
+
+    /// Faint neutral wash for the pending (click-once) selection.
+    private var pendingSelectionColor: Color {
+        .secondary.opacity(0.14)
     }
 
     private func readFromHere() {
