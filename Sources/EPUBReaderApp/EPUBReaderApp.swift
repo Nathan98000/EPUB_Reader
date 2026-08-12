@@ -20,7 +20,7 @@ struct EPUBReaderApp: App {
                 .frame(minWidth: 760, minHeight: 520)
         }
         .commands {
-            PlaybackCommands(appModel: appModel, player: player, uiState: uiState)
+            PlaybackCommands()
         }
 
         Settings {
@@ -66,49 +66,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Menu commands provide the documented keyboard shortcuts.
-struct PlaybackCommands: Commands {
-    let appModel: AppModel
+/// Published by the reader scene while a book is open, so menu commands can
+/// re-evaluate reliably. Plain model references captured in a `Commands`
+/// struct are built once and never invalidated — the original cause of
+/// permanently disabled keyboard shortcuts. FocusedValues are the supported
+/// invalidation path.
+struct ReaderCommandContext {
     let player: PlayerModel
     let uiState: UIState
+    /// False while a text-entry surface is up, so plain-key shortcuts
+    /// (Space, arrows) don't steal keystrokes from text fields.
+    let plainKeysActive: Bool
+    let isPlaying: Bool
+}
 
-    private var shortcutsActive: Bool {
-        appModel.openBook != nil && !uiState.textEntryActive
-            && !uiState.showingSearch && !uiState.showingPronunciationSheet
-    }
+extension FocusedValues {
+    @Entry var readerCommands: ReaderCommandContext?
+}
+
+/// Menu commands provide the documented keyboard shortcuts.
+struct PlaybackCommands: Commands {
+    @FocusedValue(\.readerCommands) private var context
 
     var body: some Commands {
         CommandMenu("Playback") {
-            Button(player.isPlaying ? "Pause" : "Play", action: player.togglePlayPause)
-                .keyboardShortcut(.space, modifiers: [])
-                .disabled(!shortcutsActive)
+            Button((context?.isPlaying ?? false) ? "Pause" : "Play") {
+                context?.player.togglePlayPause()
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            .disabled(!plainKeysActive)
 
             Divider()
 
-            Button("Previous Sentence", action: player.previousSentence)
+            Button("Previous Sentence") { context?.player.previousSentence() }
                 .keyboardShortcut(.leftArrow, modifiers: [])
-                .disabled(!shortcutsActive)
-            Button("Next Sentence", action: player.nextSentence)
+                .disabled(!plainKeysActive)
+            Button("Next Sentence") { context?.player.nextSentence() }
                 .keyboardShortcut(.rightArrow, modifiers: [])
-                .disabled(!shortcutsActive)
-            Button("Previous Paragraph", action: player.previousParagraph)
+                .disabled(!plainKeysActive)
+            Button("Previous Paragraph") { context?.player.previousParagraph() }
                 .keyboardShortcut(.leftArrow, modifiers: .option)
-                .disabled(!shortcutsActive)
-            Button("Next Paragraph", action: player.nextParagraph)
+                .disabled(context == nil)
+            Button("Next Paragraph") { context?.player.nextParagraph() }
                 .keyboardShortcut(.rightArrow, modifiers: .option)
-                .disabled(!shortcutsActive)
-            Button("Previous Chapter", action: player.previousChapter)
+                .disabled(context == nil)
+            Button("Previous Chapter") { context?.player.previousChapter() }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
-                .disabled(!shortcutsActive)
-            Button("Next Chapter", action: player.nextChapter)
+                .disabled(context == nil)
+            Button("Next Chapter") { context?.player.nextChapter() }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
-                .disabled(!shortcutsActive)
+                .disabled(context == nil)
 
             Divider()
 
-            Button("Find in Book…") { uiState.showingSearch = true }
+            Button("Find in Book…") { context?.uiState.showingSearch = true }
                 .keyboardShortcut("f")
-                .disabled(appModel.openBook == nil)
+                .disabled(context == nil)
         }
+    }
+
+    private var plainKeysActive: Bool {
+        context?.plainKeysActive ?? false
     }
 }

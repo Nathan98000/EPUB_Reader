@@ -143,6 +143,70 @@ enum SelfTestRunner {
         check("previous chapter at book start stays put",
               player.currentPosition == navigator.clamp(.start))
 
+        // 18b. Stale-callback immunity: after every interrupt, wait longer
+        // than callback-delivery latency and assert the cursor did NOT move.
+        // (The original defect: cancelled utterances' didFinish was delivered
+        // to the new delegate and advanced playback ~150ms later — immediate
+        // assertions never caught it.)
+        settings.speechRate = 0.6 // slow: no natural sentence finish during settles
+        player.jump(to: TextPosition(chapterIndex: 8, blockIndex: 1, sentenceIndex: 0))
+        player.play()
+        try? await Task.sleep(for: .milliseconds(400))
+        let anchor = player.currentPosition!
+
+        player.nextSentence()
+        let afterNext = player.currentPosition
+        try? await Task.sleep(for: .milliseconds(1200))
+        check("next sentence while playing settles at exactly +1 (no stale advance)",
+              player.currentPosition == afterNext && afterNext == navigator.nextSentence(after: anchor))
+        check("still playing after settled next sentence", player.state == .playing)
+
+        player.previousSentence()
+        try? await Task.sleep(for: .milliseconds(1200))
+        check("previous sentence settles at exactly -1", player.currentPosition == anchor)
+
+        // Rapid speed changes mid-sentence.
+        settings.speechRate = 0.7
+        settings.speechRate = 0.65
+        try? await Task.sleep(for: .milliseconds(1500))
+        check("two rapid speed changes do not move the cursor", player.currentPosition == anchor)
+        check("still playing after rapid speed changes", player.state == .playing)
+
+        // Rapid voice changes mid-sentence.
+        if voices.count >= 2 {
+            settings.voiceIdentifier = voices[0].identifier
+            settings.voiceIdentifier = voices[1].identifier
+            try? await Task.sleep(for: .milliseconds(1500))
+            check("two rapid voice changes do not move the cursor", player.currentPosition == anchor)
+            settings.voiceIdentifier = nil
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+
+        // Voice change then speed change.
+        settings.speechRate = 0.75
+        try? await Task.sleep(for: .milliseconds(100))
+        settings.speechRate = 0.6
+        try? await Task.sleep(for: .milliseconds(1500))
+        check("voice+speed change sequence keeps cursor", player.currentPosition == anchor)
+
+        // Speed change then immediate Next Sentence.
+        settings.speechRate = 0.65
+        player.nextSentence()
+        try? await Task.sleep(for: .milliseconds(1500))
+        check("speed change + next sentence settles at exactly +1",
+              player.currentPosition == navigator.nextSentence(after: anchor))
+
+        // Next Sentence then immediate voice change.
+        player.nextSentence()
+        let target2 = player.currentPosition
+        settings.voiceIdentifier = voices.first?.identifier
+        try? await Task.sleep(for: .milliseconds(1500))
+        check("next sentence + voice change settles at that sentence",
+              player.currentPosition == target2)
+        settings.voiceIdentifier = nil
+        settings.speechRate = 2.5
+        player.pause()
+
         // 19. Persistence: leave the cursor mid-book and force a save via pause.
         player.nextChapter()
         player.nextSentence()

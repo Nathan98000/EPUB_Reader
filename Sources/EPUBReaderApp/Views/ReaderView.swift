@@ -22,6 +22,12 @@ struct ReaderView: View {
                     }
             }
             .navigationTitle(openBook.record.title)
+            .focusedSceneValue(\.readerCommands, ReaderCommandContext(
+                player: player,
+                uiState: uiState,
+                plainKeysActive: !uiState.textEntryActive && !uiState.showingSearch && !uiState.showingPronunciationSheet,
+                isPlaying: player.isPlaying
+            ))
             .toolbar { readerToolbar }
             .sheet(isPresented: $uiState.showingSearch) {
                 SearchSheet(openBook: openBook)
@@ -39,10 +45,10 @@ struct ReaderView: View {
                 player.speechContentDidChange()
             }
             .onChange(of: settings.speechRate) {
-                player.voiceOrRateDidChange()
+                player.rateDidChange()
             }
             .onChange(of: settings.voiceIdentifier) {
-                player.voiceOrRateDidChange()
+                player.voiceDidChange()
             }
         }
     }

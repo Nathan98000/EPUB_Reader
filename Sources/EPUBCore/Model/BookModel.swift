@@ -144,7 +144,7 @@ public struct TOCEntry: Sendable, Identifiable, Equatable {
 /// shift after a parser change. Equality and hashing use only the semantic
 /// indices — two positions naming the same sentence are equal regardless of
 /// which code path attached recovery metadata.
-public struct TextPosition: Sendable, Codable, Equatable, Hashable {
+public struct TextPosition: Sendable, Codable, Equatable, Hashable, Comparable {
     public var chapterIndex: Int
     public var blockIndex: Int
     public var sentenceIndex: Int
@@ -161,6 +161,13 @@ public struct TextPosition: Sendable, Codable, Equatable, Hashable {
         hasher.combine(chapterIndex)
         hasher.combine(blockIndex)
         hasher.combine(sentenceIndex)
+    }
+
+    /// Reading order over the semantic indices.
+    public static func < (lhs: TextPosition, rhs: TextPosition) -> Bool {
+        if lhs.chapterIndex != rhs.chapterIndex { return lhs.chapterIndex < rhs.chapterIndex }
+        if lhs.blockIndex != rhs.blockIndex { return lhs.blockIndex < rhs.blockIndex }
+        return lhs.sentenceIndex < rhs.sentenceIndex
     }
 
     public init(chapterIndex: Int, blockIndex: Int, sentenceIndex: Int, chapterHref: String? = nil, sentencePrefix: String? = nil) {

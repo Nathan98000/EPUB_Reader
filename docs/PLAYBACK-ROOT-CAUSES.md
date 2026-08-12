@@ -1,4 +1,76 @@
-# Playback defect root-cause analysis (2026-08-11)
+# Playback defect root-cause analysis
+
+## Round 2 (2026-08-12): the delegate-attribution leak
+
+After the round-1 rewrite below, navigation and mid-speech setting changes
+still misbehaved in real use (next/previous appearing dead; speed/voice
+changes skipping ahead a paragraph or more), even though the model-level
+self-test passed. Root cause, empirically verified with a standalone spike:
+
+**`AVSpeechSynthesizer`'s delegate belongs to the synthesizer, not the
+utterance — and the cancelled utterance's `didFinish` is routinely delivered
+to whichever delegate is installed at delivery time.** The round-1 "session
+ID" guard identified the *delegate object*, so a stale finish arriving after
+the delegate swap was attributed to the *new* session, passed every check,
+and advanced the queue. The spike showed this happens on essentially **every
+interrupt** (12/12 cycles). Consequences:
+
+- Next Sentence while playing: +1 (navigation) then +1 (stale finish) = 2.
+- Previous Sentence: −1 then +1 = 0 ("button does nothing").
+- Each speed/voice change while speaking: +1 per change; a slider drag or
+  repeated changes = "resumes a paragraph or two later".
+
+Why round-1 verification missed it: the self-test asserted cursor positions
+*synchronously* after each action — the stale callback lands ~100–500 ms
+later. The self-test now waits past the delivery window ("settles at exactly
++1") and runs rapid-change sequences; a live-log capture during the test
+showed 14 stale finishes dropped in 45 seconds.
+
+### Fix (two independent layers)
+
+1. **Utterance-identity validation** (`SpeechEngine.UtteranceSession`):
+   delegate callbacks carry the utterance object; a session forwards a
+   callback only if it is for the session's *own* utterance
+   (`ObjectIdentifier` comparison in the nonisolated callback context).
+   Foreign/stale utterances are dropped and logged
+   (`org.epubreader.app/engine`).
+2. **Playback generations** (`PlaybackReducer`, EPUBCore): a pure,
+   unit-tested state machine owns the cursor and a generation counter. Every
+   utterance belongs to a generation; navigation, voice/rate changes, Read
+   From Here, TOC jumps, and stop all bump it. `utteranceFinished(generation:)`
+   with a stale generation is a no-op — cancellation can never be treated as
+   completion, and automatic advancement can only follow a genuine completion
+   of the active generation. 19 reducer tests cover the user-visible
+   scenarios, including rapid setting-change bursts.
+
+A third, unrelated defect fixed in the same pass: menu keyboard shortcuts
+(Space/arrows) were permanently disabled because `Commands` captured model
+references directly — `Commands` bodies have no invalidation mechanism for
+plain captures, so the initial `openBook == nil` disabled state stuck. The
+commands now read a `FocusedValue` published by the reader scene, the
+supported re-evaluation path.
+
+### Playback-position bookkeeping (current architecture)
+
+| Concern | Owner | Representation |
+| --- | --- | --- |
+| Current book | `AppModel.openBook` | `OpenBook` (record + `ParsedBook`) |
+| Chapter / block / sentence | `PlaybackReducer.Snapshot.cursor` — the **single authoritative cursor** | `TextPosition` (semantic indices; equality/order ignore recovery metadata) |
+| Current utterance | `SpeechEngine.currentSession` | one `UtteranceSession` per utterance (generation + utterance identity) |
+| Word range within utterance | `SpeechEngine.onWordRange` (not currently rendered) | UTF-16 range, generation-tagged |
+| Displayed highlight | derived: `BlockView` reads `player.currentPosition` | pure function of cursor + highlight mode |
+| Viewport following | derived: Continuous/Paged readers observe cursor | scroll/page-turn side effect only |
+| Persisted position | `BookRecord.position`, written by `PlayerModel.savePosition` | enriched `TextPosition` (href + sentence prefix for recovery) |
+| UI mirrors (`state`, `currentPosition`) | `PlayerModel` `@Observable` properties | assigned from the reducer snapshot after every event; never mutated elsewhere |
+
+Everything the user can do becomes a reducer `Event`; there are no competing
+cursors. `PlayerModel` only resolves *speakable* targets (via `BookNavigator`
++ `SpeechQueueBuilder`), applies chapter policies, executes effects on the
+engine, and persists.
+
+---
+
+# Round 1 (2026-08-11)
 
 Five reported defects — voice change malfunctions, speed change malfunctions,
 highlight desync, dead sentence navigation, dead chapter navigation — trace to
