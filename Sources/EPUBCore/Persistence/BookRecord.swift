@@ -15,8 +15,11 @@ public struct BookRecord: Sendable, Codable, Identifiable, Equatable {
     public var coverFileName: String?
     public var addedDate: Date
     public var lastOpenedDate: Date?
-    /// 0.0–1.0 fraction of sentences heard.
+    /// 0.0–1.0 fraction of sentences heard (entire-book scope).
     public var progress: Double
+    /// Same position under the main-content-only scope; nil for records
+    /// saved before this field existed (fall back to `progress`).
+    public var progressMainOnly: Double?
     public var position: TextPosition?
     /// Per-book pronunciation rules (override globals on conflict).
     public var pronunciationRules: [PronunciationRule]
@@ -32,6 +35,7 @@ public struct BookRecord: Sendable, Codable, Identifiable, Equatable {
         addedDate: Date = .now,
         lastOpenedDate: Date? = nil,
         progress: Double = 0,
+        progressMainOnly: Double? = nil,
         position: TextPosition? = nil,
         pronunciationRules: [PronunciationRule] = []
     ) {
@@ -45,6 +49,7 @@ public struct BookRecord: Sendable, Codable, Identifiable, Equatable {
         self.addedDate = addedDate
         self.lastOpenedDate = lastOpenedDate
         self.progress = progress
+        self.progressMainOnly = progressMainOnly
         self.position = position
         self.pronunciationRules = pronunciationRules
     }

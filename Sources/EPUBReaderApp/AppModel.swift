@@ -12,6 +12,10 @@ final class AppModel {
     /// The currently open book, if any.
     var openBook: OpenBook?
 
+    /// The book currently being parsed/opened; drives the library's loading
+    /// state and blocks duplicate open requests.
+    private(set) var openingBookID: UUID?
+
     /// A user-visible, non-fatal notice (import errors, voice fallback, …).
     var notice: String?
 
@@ -56,7 +60,13 @@ final class AppModel {
 
     // MARK: - Open / close
 
+    /// Opens a book. Parsing runs off the main thread; `openingBookID` is set
+    /// synchronously so the UI can acknowledge the click immediately, and it
+    /// guards against duplicate open requests while one is in flight.
     func open(_ record: BookRecord) async {
+        guard openingBookID == nil, openBook == nil else { return }
+        openingBookID = record.id
+        defer { openingBookID = nil }
         do {
             let parsed = try await Task.detached(priority: .userInitiated) {
                 try BookImporter().openBook(record)
@@ -83,10 +93,13 @@ final class AppModel {
         }
     }
 
-    func savePosition(_ position: TextPosition, progress: Double, for bookID: UUID) {
+    /// Persists the semantic cursor plus progress under both scopes, so the
+    /// library can display either without reparsing the book.
+    func savePosition(_ position: TextPosition, progressEntire: Double, progressMain: Double, for bookID: UUID) {
         guard let index = books.firstIndex(where: { $0.id == bookID }) else { return }
         books[index].position = position
-        books[index].progress = progress
+        books[index].progress = progressEntire
+        books[index].progressMainOnly = progressMain
         saveLibrary()
     }
 

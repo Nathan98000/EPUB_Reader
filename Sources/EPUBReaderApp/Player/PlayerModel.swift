@@ -70,8 +70,7 @@ final class PlayerModel {
     private var stopAtChapterEnd = false
     private var rateDebounceTask: Task<Void, Never>?
     private var lastSavedPositionDate = Date.distantPast
-    private var cumulativeSentences: [Int] = []
-    private var totalSentences = 1
+    private var progressCalculator: ProgressCalculator?
 
     private static let log = Logger(subsystem: "org.epubreader.app", category: "playback")
 
@@ -86,13 +85,7 @@ final class PlayerModel {
         let navigator = BookNavigator(book: openBook.parsed)
         self.navigator = navigator
 
-        cumulativeSentences = []
-        var running = 0
-        for chapter in openBook.parsed.chapters {
-            cumulativeSentences.append(running)
-            running += chapter.sentenceCount
-        }
-        totalSentences = max(running, 1)
+        progressCalculator = ProgressCalculator(chapters: openBook.parsed.chapters)
 
         var position = openBook.record.position ?? .start
         if !navigator.isValid(position) {
@@ -497,28 +490,26 @@ final class PlayerModel {
         return navigator.clamp(position)
     }
 
+    /// Displayed progress under the user's selected scope. Purely semantic
+    /// (sentence counts + section classification) — independent of window
+    /// size, font size, or pagination mode. Switching scope never moves the
+    /// cursor; only this number changes.
     var progress: Double {
-        guard let position = currentPosition,
-              cumulativeSentences.indices.contains(position.chapterIndex),
-              let book = openBook
-        else { return 0 }
-        let chapter = book.parsed.chapters[position.chapterIndex]
-        var within = 0
-        for (blockIndex, block) in chapter.blocks.enumerated() {
-            if blockIndex < position.blockIndex {
-                within += block.sentences.count
-            } else if blockIndex == position.blockIndex {
-                within += min(position.sentenceIndex, max(block.sentences.count - 1, 0))
-            }
-        }
-        return Double(cumulativeSentences[position.chapterIndex] + within) / Double(totalSentences)
+        guard let position = currentPosition, let progressCalculator else { return 0 }
+        return progressCalculator.progress(at: position, scope: settings?.progressScope ?? .entireBook)
     }
 
     private func savePosition(force: Bool = false) {
-        guard let appModel, let book = openBook, let position = currentPosition else { return }
+        guard let appModel, let book = openBook, let position = currentPosition,
+              let progressCalculator else { return }
         if !force, Date.now.timeIntervalSince(lastSavedPositionDate) < 3 { return }
         lastSavedPositionDate = .now
-        appModel.savePosition(enrich(position), progress: progress, for: book.record.id)
+        appModel.savePosition(
+            enrich(position),
+            progressEntire: progressCalculator.progress(at: position, scope: .entireBook),
+            progressMain: progressCalculator.progress(at: position, scope: .mainContentOnly),
+            for: book.record.id
+        )
     }
 
     // MARK: - Bookmarks

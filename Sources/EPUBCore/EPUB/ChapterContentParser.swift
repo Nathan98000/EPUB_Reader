@@ -9,10 +9,29 @@ public struct ChapterContentParser: Sendable {
     public init() {}
 
     public func parseBlocks(fileURL: URL, archiveHref: String) throws -> [Block] {
+        try parseContent(fileURL: fileURL, archiveHref: archiveHref).blocks
+    }
+
+    /// Parses blocks plus document-level `epub:type` semantics (from the body
+    /// and its top-level sections), used for section classification.
+    public func parseContent(fileURL: URL, archiveHref: String) throws -> (blocks: [Block], semanticTypes: [String]) {
         let data = try Data(contentsOf: fileURL)
-        guard let doc = tidyXML(data) else { return [] }
+        guard let doc = tidyXML(data) else { return ([], []) }
         let body = (try? doc.nodes(forXPath: "//*[local-name()='body']"))?.first ?? doc.rootElement()
-        guard let body else { return [] }
+        guard let body else { return ([], []) }
+
+        var semanticTypes: [String] = []
+        if let bodyElement = body as? XMLElement,
+           let type = bodyElement.attributes?.first(where: { $0.localName == "type" })?.stringValue {
+            semanticTypes.append(type)
+        }
+        for child in body.children ?? [] {
+            guard let element = child as? XMLElement,
+                  ["section", "div", "article"].contains(element.localName ?? ""),
+                  let type = element.attributes?.first(where: { $0.localName == "type" })?.stringValue
+            else { continue }
+            semanticTypes.append(type)
+        }
 
         let collector = BlockCollector(baseDir: (archiveHref as NSString).deletingLastPathComponent)
         collector.processContainer(body, context: Context())
@@ -28,7 +47,7 @@ public struct ChapterContentParser: Sendable {
                 excludingUTF16Ranges: blocks[i].noteMarkerRanges
             )
         }
-        return blocks
+        return (blocks, semanticTypes)
     }
 }
 

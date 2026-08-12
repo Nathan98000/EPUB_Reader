@@ -31,7 +31,13 @@ do {
     print()
 
     for chapter in book.chapters {
-        print("— [\(chapter.index)] \(chapter.title)  (\(chapter.blocks.count) blocks, \(chapter.sentenceCount) sentences)")
+        let role = switch chapter.role {
+        case .frontMatter: "front"
+        case .mainContent: "main"
+        case .backMatter(let kind): "back(\(kind))"
+        case .unknown: "unknown→main"
+        }
+        print("— [\(chapter.index)] \(chapter.title)  (\(chapter.blocks.count) blocks, \(chapter.sentenceCount) sentences, \(role))")
         var kindCounts: [String: Int] = [:]
         for block in chapter.blocks {
             let key: String

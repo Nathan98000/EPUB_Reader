@@ -7,10 +7,37 @@ struct BookGridItem: View {
     let onRemove: () -> Void
     let onInfo: () -> Void
 
+    @Environment(AppModel.self) private var appModel
+    @Environment(AppSettings.self) private var settings
+
+    private var isOpening: Bool {
+        appModel.openingBookID == book.id
+    }
+
+    /// Progress under the user's selected scope, consistent with the reader.
+    private var displayedProgress: Double {
+        switch settings.progressScope {
+        case .entireBook: book.progress
+        case .mainContentOnly: book.progressMainOnly ?? book.progress
+        }
+    }
+
     var body: some View {
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 BookCoverView(book: book)
+                    .overlay {
+                        if isOpening {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(.black.opacity(0.35))
+                                ProgressView()
+                                    .controlSize(.regular)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.15), value: isOpening)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
                         .font(.callout)
@@ -21,11 +48,11 @@ struct BookGridItem: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    if book.progress > 0 {
-                        ProgressView(value: book.progress)
+                    if displayedProgress > 0 {
+                        ProgressView(value: displayedProgress)
                             .controlSize(.small)
                             .tint(.accentColor)
-                        Text(book.progress, format: .percent.precision(.fractionLength(0)))
+                        Text(displayedProgress, format: .percent.precision(.fractionLength(0)))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -33,6 +60,7 @@ struct BookGridItem: View {
             }
         }
         .buttonStyle(.plain)
+        .disabled(appModel.openingBookID != nil)
         .contextMenu {
             Button("Open", action: onOpen)
             Button("Book Info…", action: onInfo)

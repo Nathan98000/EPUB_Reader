@@ -28,6 +28,9 @@ required.
   table of contents, in-book search, and bookmarks
 - **Position memory** — every book resumes exactly where you left off, even
   after quitting or restarting
+- **Progress your way** — measure percent-complete against the entire book or
+  main content only (notes, references, indexes, and appendices excluded via
+  EPUB semantics and conservative title matching)
 - **Pronunciation dictionary** — teach the voice how to say names and terms
   ("Csikszentmihalyi" → "cheeks-sent-me-high"), globally or per book; visible
   text never changes
@@ -105,6 +108,8 @@ semantics, and persistence, then writes assertions to
 | Next paragraph      | ⌥→       |
 | Previous chapter    | ⌘←       |
 | Next chapter        | ⌘→       |
+| Increase speed      | ⌘⇧.      |
+| Decrease speed      | ⌘⇧,      |
 | Find in book        | ⌘F       |
 
 Shortcuts are also listed in the **Playback** menu.

@@ -10,7 +10,10 @@ struct EPUBReaderApp: App {
     @State private var uiState = UIState()
 
     var body: some Scene {
-        WindowGroup {
+        // A single-window application: `Window` (unlike `WindowGroup`) creates
+        // exactly one window — no New Window command, no window duplication,
+        // and every book opens by navigating within this window.
+        Window("EPUB Reader", id: "main") {
             RootView()
                 .environment(appModel)
                 .environment(settings)
@@ -20,6 +23,8 @@ struct EPUBReaderApp: App {
                 .frame(minWidth: 760, minHeight: 520)
         }
         .commands {
+            // Remove File > New (⌘N would otherwise be inherited).
+            CommandGroup(replacing: .newItem) {}
             PlaybackCommands()
         }
 
@@ -59,8 +64,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched via `swift run` (no bundle): become a real app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        // Single-window app: no macOS window tabbing (removes the View > Tab
+        // commands and the tab bar entirely).
+        NSWindow.allowsAutomaticWindowTabbing = false
     }
 
+    /// Closing the only window quits; activating from the Dock therefore
+    /// always relaunches into exactly one primary window.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -74,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ReaderCommandContext {
     let player: PlayerModel
     let uiState: UIState
+    let settings: AppSettings
     /// False while a text-entry surface is up, so plain-key shortcuts
     /// (Space, arrows) don't steal keystrokes from text fields.
     let plainKeysActive: Bool
@@ -115,6 +126,15 @@ struct PlaybackCommands: Commands {
                 .disabled(context == nil)
             Button("Next Chapter") { context?.player.nextChapter() }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
+                .disabled(context == nil)
+
+            Divider()
+
+            Button("Increase Speed") { context?.settings.increaseSpeed() }
+                .keyboardShortcut(".", modifiers: [.command, .shift])
+                .disabled(context == nil)
+            Button("Decrease Speed") { context?.settings.decreaseSpeed() }
+                .keyboardShortcut(",", modifiers: [.command, .shift])
                 .disabled(context == nil)
 
             Divider()

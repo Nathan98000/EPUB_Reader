@@ -55,6 +55,8 @@ final class AppSettings {
     /// visible automatically — scrolling in Continuous mode, turning pages in
     /// Paged mode. Viewport movement only; never affects playback.
     var autoAdvance: Bool { didSet { save() } }
+    /// Whether displayed progress covers the whole spine or main content only.
+    var progressScope: ProgressScope { didSet { save() } }
     var readingMode: ReadingMode { didSet { save() } }
 
     static let speedPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
@@ -90,6 +92,7 @@ final class AppSettings {
             autoAdvance = true
         }
         readingMode = ReadingMode(rawValue: defaults.string(forKey: "readingMode") ?? "") ?? .continuous
+        progressScope = ProgressScope(rawValue: defaults.string(forKey: "progressScope") ?? "") ?? .entireBook
         suppressSave = false
     }
 
@@ -108,5 +111,17 @@ final class AppSettings {
         }
         defaults.set(autoAdvance, forKey: "autoAdvance")
         defaults.set(readingMode.rawValue, forKey: "readingMode")
+        defaults.set(progressScope.rawValue, forKey: "progressScope")
+    }
+
+    /// Keyboard speed stepping (⌘⇧. / ⌘⇧,): 0.1× increments, clamped to
+    /// 0.5×–4.0×. Rate changes flow through the same debounced safe-restart
+    /// path as the slider, so stepping during narration cannot skip ahead.
+    func increaseSpeed() {
+        speechRate = PlaybackSpeed.increased(from: speechRate)
+    }
+
+    func decreaseSpeed() {
+        speechRate = PlaybackSpeed.decreased(from: speechRate)
     }
 }

@@ -89,6 +89,16 @@ struct ReadingSettingsPane: View {
                 }
             }
             .pickerStyle(.segmented)
+            Section {
+                Picker("Progress calculation", selection: $settings.progressScope) {
+                    Text("Entire Book").tag(ProgressScope.entireBook)
+                    Text("Main Content Only").tag(ProgressScope.mainContentOnly)
+                }
+                .pickerStyle(.segmented)
+            } footer: {
+                Text("Main Content Only excludes identifiable back matter (notes, references, bibliography, index, appendices) and decorative front matter from the percentage. Your reading position never changes — only how it's measured.")
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }

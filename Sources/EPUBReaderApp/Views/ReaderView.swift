@@ -25,6 +25,7 @@ struct ReaderView: View {
             .focusedSceneValue(\.readerCommands, ReaderCommandContext(
                 player: player,
                 uiState: uiState,
+                settings: settings,
                 plainKeysActive: !uiState.textEntryActive && !uiState.showingSearch && !uiState.showingPronunciationSheet,
                 isPlaying: player.isPlaying
             ))

@@ -16,13 +16,27 @@ public struct EPUBParser: Sendable {
         chapters.reserveCapacity(package.spineHrefs.count)
         for (index, href) in package.spineHrefs.enumerated() {
             let url = archive.url(forArchivePath: href)
-            var blocks = (try? contentParser.parseBlocks(fileURL: url, archiveHref: href)) ?? []
+            let content = (try? contentParser.parseContent(fileURL: url, archiveHref: href)) ?? (blocks: [], semanticTypes: [])
+            var blocks = content.blocks
             ReferenceSectionDetector.markReferenceSections(in: &blocks)
             let title = chapterTitle(for: href, index: index, toc: toc, blocks: blocks)
-            chapters.append(Chapter(index: index, href: href, title: title, blocks: blocks))
+            chapters.append(Chapter(
+                index: index, href: href, title: title, blocks: blocks,
+                semanticTypes: content.semanticTypes
+            ))
         }
 
         guard !chapters.isEmpty else { throw EPUBError.emptySpine }
+
+        // Structural roles for progress calculation (front/main/back matter).
+        let spineCount = Double(max(chapters.count - 1, 1))
+        for i in chapters.indices {
+            chapters[i].role = SectionClassifier.classify(
+                semanticTypes: chapters[i].semanticTypes,
+                title: chapters[i].title,
+                spineFraction: Double(i) / spineCount
+            )
+        }
 
         // Resolve TOC targets to chapter indices now that spine order is known.
         let hrefToIndex = Dictionary(chapters.map { (normalize($0.href), $0.index) }, uniquingKeysWith: { first, _ in first })

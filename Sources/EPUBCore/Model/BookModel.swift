@@ -43,12 +43,25 @@ public struct Chapter: Sendable {
     /// Best available display title (from TOC, first heading, or fallback).
     public var title: String
     public var blocks: [Block]
+    /// `epub:type` tokens found on the document body / top-level sections.
+    public var semanticTypes: [String]
+    /// Structural role (front matter / main / back matter), for progress.
+    public var role: SectionRole
 
-    public init(index: Int, href: String, title: String, blocks: [Block]) {
+    public init(
+        index: Int,
+        href: String,
+        title: String,
+        blocks: [Block],
+        semanticTypes: [String] = [],
+        role: SectionRole = .unknown
+    ) {
         self.index = index
         self.href = href
         self.title = title
         self.blocks = blocks
+        self.semanticTypes = semanticTypes
+        self.role = role
     }
 
     public var sentenceCount: Int {
