@@ -82,14 +82,28 @@ engine sees. This separation is deliberate and load-bearing.
 ## Playback engine
 
 `PlayerModel` is an explicit state machine (`stopped / playing / paused`)
-owning a per-chapter queue of `SpeechItem`s (sentence + durable position +
-prepared speech text). One utterance is in flight at a time; a monotonically
-increasing token distinguishes natural completion from cancellation, so
-navigation never races the synthesizer's delegate callbacks. Chapter
-boundaries rebuild the queue and continue automatically (configurable).
+built around **one authoritative semantic cursor**: every mutation —
+transport, sentence/paragraph/chapter navigation, sentence taps, TOC/search/
+bookmark jumps, voice/rate/skip-setting changes, and automatic chapter
+transitions — funnels through a single `apply(cursor:transport:)` method that
+atomically updates the cursor, the speech-queue index, the synthesizer, and
+persistence. Highlighting and scroll/page following are pure functions of the
+cursor. Navigation semantics live in `BookNavigator` (EPUBCore), computed
+against the book structure (not the skip-filtered queue) and unit-tested for
+boundary cases: block/chapter crossings, skipped blocks, empty chapters, and
+book edges.
+
+`SpeechEngine` gives each utterance its own delegate session with an
+**immutable session ID**; completion callbacks carry the ID captured when the
+OS fired them, and the engine drops anything stale. This matters because on
+modern macOS `stopSpeaking(.immediate)` delivers `didFinish` — not
+`didCancel` — for the interrupted utterance; naïve token checks read at
+delivery time create runaway skip cascades. Full analysis:
+[PLAYBACK-ROOT-CAUSES.md](PLAYBACK-ROOT-CAUSES.md).
 
 Settings changes are applied by rebuilding the current queue
-(skip rules, pronunciations) or restarting the current sentence (voice, rate).
+(skip rules, pronunciations) or restarting the current sentence (voice, rate)
+— both safe in every playback state.
 
 ## Positions
 
@@ -101,8 +115,22 @@ saved on every pause/stop/jump and throttled (3 s) during playback.
 
 ## Rendering and highlighting
 
-The reader shows one chapter at a time in a `LazyVStack` (long books never
-render fully). Each block renders as one `Text` with an `AttributedString`:
+The reader has two presentation modes sharing the same block rendering and
+the same semantic cursor:
+
+- **Continuous** shows one chapter at a time in a `LazyVStack`. With Follow
+  Narration on, it scrolls only when the active block is off-screen, and
+  yields for a few seconds after any manual scroll so it never fights the
+  user.
+- **Paged** performs real pagination: an invisible measuring pass renders
+  every block of the chapter at the actual content width and reports heights
+  through a `PreferenceKey`; blocks are partitioned greedily into
+  viewport-sized pages, and each page renders only its own blocks with a push
+  transition between pages. Narration advances pages automatically when
+  Follow Narration is on. Blocks are never split across pages (a
+  taller-than-page block clips; acceptable at sane font sizes).
+
+Each block renders as one `Text` with an `AttributedString`:
 
 - every sentence range carries a custom `epubpos://chapter/block/sentence`
   link; a custom `OpenURLAction` turns clicks into playback repositioning

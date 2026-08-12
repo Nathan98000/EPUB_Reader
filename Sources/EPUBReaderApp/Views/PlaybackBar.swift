@@ -83,12 +83,29 @@ struct PlaybackBar: View {
             Button("Next Paragraph", systemImage: "arrow.down.to.line", action: player.nextParagraph)
                 .keyboardShortcut(.rightArrow, modifiers: .option)
             Divider()
+            followNarrationToggle
+            readingModePicker
             highlightPicker
             sleepTimerMenu
         }
         .menuIndicator(.hidden)
         .labelStyle(.iconOnly)
         .fixedSize()
+    }
+
+    private var followNarrationToggle: some View {
+        @Bindable var settings = settings
+        return Toggle("Follow Narration", isOn: $settings.followNarration)
+    }
+
+    private var readingModePicker: some View {
+        @Bindable var settings = settings
+        return Picker("Reading Mode", selection: $settings.readingMode) {
+            ForEach(ReadingMode.allCases) { mode in
+                Text(mode.label).tag(mode)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     private var highlightPicker: some View {

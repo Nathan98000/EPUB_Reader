@@ -50,6 +50,8 @@ struct PlaybackSettingsPane: View {
                 }
             }
             Toggle("Continue automatically between chapters", isOn: $settings.autoContinueChapters)
+            Toggle("Follow narration", isOn: $settings.followNarration)
+                .help("Keep the sentence being read visible automatically")
         }
         .formStyle(.grouped)
     }
@@ -61,6 +63,12 @@ struct ReadingSettingsPane: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
+            Picker("Reading mode", selection: $settings.readingMode) {
+                ForEach(ReadingMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
             LabeledContent("Text size") {
                 Slider(value: $settings.fontSize, in: 12...32, step: 1) {
                     Text("Text size")

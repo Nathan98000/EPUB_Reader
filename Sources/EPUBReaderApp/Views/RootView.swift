@@ -2,6 +2,8 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(AppSettings.self) private var settings
+    @Environment(PlayerModel.self) private var player
 
     var body: some View {
         @Bindable var appModel = appModel
@@ -9,11 +11,23 @@ struct RootView: View {
             content
         }
         .task {
-            // Developer/testing hook: open the most recent book on launch.
-            if CommandLine.arguments.contains("--open-first-book"),
-               appModel.openBook == nil,
-               let first = appModel.books.first {
-                await appModel.open(first)
+            // Developer/testing hooks: open a book on launch
+            // (--open-first-book or --open-book=<title substring>), optionally
+            // running the automated playback self-test.
+            let openArg = CommandLine.arguments
+                .first { $0.hasPrefix("--open-book=") }?
+                .replacing("--open-book=", with: "")
+            if appModel.openBook == nil {
+                if let openArg,
+                   let match = appModel.books.first(where: { $0.title.localizedStandardContains(openArg) }) {
+                    await appModel.open(match)
+                } else if CommandLine.arguments.contains("--open-first-book"),
+                          let first = appModel.books.first {
+                    await appModel.open(first)
+                }
+            }
+            if CommandLine.arguments.contains("--self-test") {
+                await SelfTestRunner.run(appModel: appModel, settings: settings, player: player)
             }
         }
     }

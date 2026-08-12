@@ -15,6 +15,18 @@ enum HighlightMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReadingMode: String, CaseIterable, Identifiable {
+    case continuous, paged
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .continuous: "Continuous"
+        case .paged: "Paged"
+        }
+    }
+}
+
 enum AppearanceMode: String, CaseIterable, Identifiable {
     case system, light, dark
     var id: String { rawValue }
@@ -39,6 +51,9 @@ final class AppSettings {
     var readerWidth: Double { didSet { save() } }
     var appearance: AppearanceMode { didSet { save() } }
     var skipSettings: SkipSettings { didSet { save() } }
+    /// When true, the reader keeps the narrated sentence visible automatically.
+    var followNarration: Bool { didSet { save() } }
+    var readingMode: ReadingMode { didSet { save() } }
 
     static let speedPresets: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
 
@@ -62,6 +77,8 @@ final class AppSettings {
         } else {
             skipSettings = SkipSettings()
         }
+        followNarration = defaults.object(forKey: "followNarration") as? Bool ?? true
+        readingMode = ReadingMode(rawValue: defaults.string(forKey: "readingMode") ?? "") ?? .continuous
         suppressSave = false
     }
 
@@ -78,5 +95,7 @@ final class AppSettings {
         if let data = try? JSONEncoder().encode(skipSettings) {
             defaults.set(data, forKey: "skipSettings")
         }
+        defaults.set(followNarration, forKey: "followNarration")
+        defaults.set(readingMode.rawValue, forKey: "readingMode")
     }
 }

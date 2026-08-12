@@ -141,13 +141,27 @@ public struct TOCEntry: Sendable, Identifiable, Equatable {
 
 /// A durable position within a book: semantic indices rather than pixels.
 /// `chapterHref` and `sentencePrefix` allow best-effort recovery if indices
-/// shift after a parser change.
+/// shift after a parser change. Equality and hashing use only the semantic
+/// indices — two positions naming the same sentence are equal regardless of
+/// which code path attached recovery metadata.
 public struct TextPosition: Sendable, Codable, Equatable, Hashable {
     public var chapterIndex: Int
     public var blockIndex: Int
     public var sentenceIndex: Int
     public var chapterHref: String?
     public var sentencePrefix: String?
+
+    public static func == (lhs: TextPosition, rhs: TextPosition) -> Bool {
+        lhs.chapterIndex == rhs.chapterIndex
+            && lhs.blockIndex == rhs.blockIndex
+            && lhs.sentenceIndex == rhs.sentenceIndex
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(chapterIndex)
+        hasher.combine(blockIndex)
+        hasher.combine(sentenceIndex)
+    }
 
     public init(chapterIndex: Int, blockIndex: Int, sentenceIndex: Int, chapterHref: String? = nil, sentencePrefix: String? = nil) {
         self.chapterIndex = chapterIndex

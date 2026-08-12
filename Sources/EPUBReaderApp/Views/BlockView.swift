@@ -113,10 +113,7 @@ struct BlockView: View {
     }
 
     private func readFromHere() {
-        player.jump(to: TextPosition(chapterIndex: chapterIndex, blockIndex: blockIndex, sentenceIndex: 0))
-        if !player.isPlaying {
-            player.play()
-        }
+        player.playFrom(TextPosition(chapterIndex: chapterIndex, blockIndex: blockIndex, sentenceIndex: 0))
     }
 
     private func bookmarkHere() {

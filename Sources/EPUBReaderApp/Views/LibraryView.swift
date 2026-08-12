@@ -34,7 +34,12 @@ struct LibraryView: View {
         .searchable(text: $searchText, prompt: "Title or author")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Import Book", systemImage: "plus", action: startImport)
+                Button(action: startImport) {
+                    Label("Import EPUB", systemImage: "plus")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Import an EPUB file into your library")
             }
         }
         .fileImporter(
@@ -66,14 +71,31 @@ struct LibraryView: View {
     }
 
     private var emptyLibrary: some View {
-        ContentUnavailableView {
-            Label("No Books Yet", systemImage: "books.vertical")
-        } description: {
-            Text("Import an EPUB or drop one anywhere in this window. Everything stays on your Mac.")
-        } actions: {
-            Button("Import Book…", action: startImport)
-                .buttonStyle(.borderedProminent)
+        VStack(spacing: 14) {
+            Image(systemName: "books.vertical")
+                .font(.system(size: 52))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            Text("Your Library")
+                .font(.largeTitle)
+                .bold()
+            Text("Add an EPUB to start listening. Everything stays on your Mac.")
+                .foregroundStyle(.secondary)
+            Button(action: startImport) {
+                Label("Import EPUB", systemImage: "plus")
+                    .font(.title3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut("o")
+            Label("Drag and drop EPUB files here", systemImage: "arrow.down.doc")
+                .font(.callout)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 18)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var bookGrid: some View {
@@ -89,6 +111,18 @@ struct LibraryView: View {
                 }
             }
             .padding(32)
+        }
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            // A always-visible, labeled import affordance in the library body,
+            // in addition to the toolbar button.
+            Button(action: startImport) {
+                Label("Import EPUB", systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .background(.regularMaterial, in: .capsule)
+            .padding(16)
+            .help("Import an EPUB file into your library")
         }
     }
 

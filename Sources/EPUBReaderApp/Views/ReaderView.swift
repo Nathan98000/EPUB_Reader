@@ -36,13 +36,13 @@ struct ReaderView: View {
                 player.endSession()
             }
             .onChange(of: settings.skipSettings) {
-                player.rebuildCurrentQueue()
+                player.speechContentDidChange()
             }
             .onChange(of: settings.speechRate) {
-                player.applyVoiceOrRateChange()
+                player.voiceOrRateDidChange()
             }
             .onChange(of: settings.voiceIdentifier) {
-                player.applyVoiceOrRateChange()
+                player.voiceOrRateDidChange()
             }
         }
     }

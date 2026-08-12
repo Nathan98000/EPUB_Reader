@@ -27,46 +27,47 @@ enum SleepTimerOption: Hashable, Identifiable {
     ]
 }
 
-/// One speakable unit: a sentence with its durable position and prepared text.
-struct SpeechItem {
-    var position: TextPosition
-    var speechText: String
-}
-
-/// The playback engine: explicit state machine, sentence queue for the current
-/// chapter, navigation, persistence, and macOS media integration.
+/// The playback engine, rebuilt around one authoritative semantic cursor.
+///
+/// Every mutation — transport, navigation, sentence taps, TOC selection,
+/// search jumps, bookmarks, settings changes, and chapter transitions —
+/// funnels through `apply(cursor:transport:)`, which atomically updates the
+/// cursor, the speech queue index, the synthesizer, and persistence.
+/// Highlighting and scroll-following are pure functions of `currentPosition`
+/// and `state`. See docs/PLAYBACK-ROOT-CAUSES.md for why this shape.
 @Observable
 final class PlayerModel {
     private(set) var state: PlaybackState = .stopped
-    /// Position of the sentence currently being spoken (or where playback would
-    /// begin). Views highlight and scroll based on this.
+    /// The authoritative cursor: the sentence being spoken, or where playback
+    /// would begin.
     private(set) var currentPosition: TextPosition?
     private(set) var sleepTimerActive: SleepTimerOption?
 
-    /// Bumped when the user jumps somewhere (chapter/TOC/search/bookmark), so
-    /// the reader scrolls even if the position's block is unchanged.
+    /// Bumped when the user explicitly jumps (TOC/search/bookmark/reveal), so
+    /// the reader scrolls even when Follow Narration is off.
     private(set) var scrollRequestID = 0
 
     private let engine = SpeechEngine()
-    private let preprocessor = SpeechPreprocessor()
+    private let queueBuilder = SpeechQueueBuilder()
 
     private weak var appModel: AppModel?
     private var openBook: OpenBook?
     private var settings: AppSettings?
+    private var navigator: BookNavigator?
 
-    /// Sentence queue for the current chapter.
+    /// Speech queue for the cursor's chapter (1 item per visible sentence).
     private var chapterItems: [SpeechItem] = []
-    private var chapterItemIndex = 0
     private var queueChapterIndex = -1
-    /// Token matching the utterance currently in flight.
-    private var speakToken = 0
+    /// Session ID of the utterance in flight; nil when nothing is speaking.
+    private var inFlightSessionID: Int?
+    /// True when the engine holds a paused utterance that can resume in place.
+    private var hasResumableUtterance = false
 
     private var sleepTask: Task<Void, Never>?
     private var stopAtChapterEnd = false
     private var lastSavedPositionDate = Date.distantPast
-    /// Cumulative sentence counts per chapter, for progress computation.
     private var cumulativeSentences: [Int] = []
-    private var totalSentences = 0
+    private var totalSentences = 1
 
     var isPlaying: Bool { state == .playing }
 
@@ -76,6 +77,8 @@ final class PlayerModel {
         self.appModel = appModel
         self.openBook = openBook
         self.settings = settings
+        let navigator = BookNavigator(book: openBook.parsed)
+        self.navigator = navigator
 
         cumulativeSentences = []
         var running = 0
@@ -86,19 +89,19 @@ final class PlayerModel {
         totalSentences = max(running, 1)
 
         var position = openBook.record.position ?? .start
-        if !isValid(position: position, in: openBook.parsed) {
-            position = recover(position: position, in: openBook.parsed)
+        if !navigator.isValid(position) {
+            position = recover(position: position, in: openBook.parsed, navigator: navigator)
         }
-        currentPosition = position
-        buildQueue(forChapter: position.chapterIndex)
-        chapterItemIndex = nearestItemIndex(for: position)
 
-        engine.onUtteranceFinished = { [weak self] token in
-            self?.utteranceFinished(token: token)
+        engine.onUtteranceFinished = { [weak self] sessionID in
+            self?.utteranceFinished(sessionID: sessionID)
         }
+        engine.utteranceVolume = CommandLine.arguments.contains("--silent-tts") ? 0.0 : 1.0
         configureRemoteCommands()
 
-        // Voice fallback notice (unobtrusive, once per session).
+        apply(cursor: position, transport: .stay)
+
+        // Voice fallback notice (once per session, unobtrusive).
         let (_, didFallBack) = SpeechEngine.resolveVoice(identifier: settings.voiceIdentifier)
         if didFallBack {
             appModel.notice = "The previously selected voice is unavailable. Using the system default voice instead."
@@ -107,17 +110,75 @@ final class PlayerModel {
     }
 
     func endSession() {
-        stop()
+        engine.stop()
+        inFlightSessionID = nil
+        hasResumableUtterance = false
+        state = .stopped
+        cancelSleepTimer()
         savePosition(force: true)
         clearRemoteCommands()
         appModel = nil
         openBook = nil
+        navigator = nil
         chapterItems = []
         queueChapterIndex = -1
         currentPosition = nil
     }
 
-    // MARK: - Transport
+    // MARK: - The single mutation funnel
+
+    /// What should happen to playback when the cursor moves.
+    enum Transport {
+        /// Keep the current mode: playing stays playing (restarting speech at
+        /// the new cursor), paused stays paused (cursor moves silently),
+        /// stopped stays stopped.
+        case stay
+        /// Begin/continue playing from the new cursor.
+        case play
+        /// Stop speaking; cursor moves; state becomes paused-at-cursor.
+        case pause
+    }
+
+    /// The only place the cursor, queue, engine, and persistence change together.
+    private func apply(cursor: TextPosition, transport: Transport, isUserJump: Bool = false) {
+        guard let navigator, let openBook else { return }
+        let target = navigator.clamp(cursor)
+
+        // 1. Cursor + queue.
+        currentPosition = target
+        rebuildQueueIfNeeded(forChapter: target.chapterIndex)
+
+        // 2. Engine + state.
+        let desired: PlaybackState = switch transport {
+        case .stay: state == .playing ? .playing : (state == .paused ? .paused : .stopped)
+        case .play: .playing
+        case .pause: .paused
+        }
+
+        switch desired {
+        case .playing:
+            speakCursor()
+        case .paused, .stopped:
+            // Any in-flight utterance no longer matches the cursor; a paused
+            // utterance can only resume if the cursor didn't move.
+            if inFlightSessionID != nil || hasResumableUtterance {
+                engine.stop()
+                inFlightSessionID = nil
+                hasResumableUtterance = false
+            }
+            state = desired
+        }
+
+        // 3. Persistence + UI signals.
+        savePosition(force: isUserJump)
+        if isUserJump {
+            scrollRequestID += 1
+        }
+        updateNowPlaying()
+        _ = openBook
+    }
+
+    // MARK: - Transport controls
 
     func togglePlayPause() {
         switch state {
@@ -128,284 +189,189 @@ final class PlayerModel {
 
     func play() {
         guard state != .playing else { return }
-        if state == .paused, engine.resume() {
+        // Resume in place when the paused utterance still matches the cursor.
+        if state == .paused, hasResumableUtterance, engine.resume() {
             state = .playing
             updateNowPlaying()
             return
         }
-        speakCurrentItem()
+        hasResumableUtterance = false
+        guard let position = currentPosition else { return }
+        apply(cursor: position, transport: .play)
     }
 
     func pause() {
         guard state == .playing else { return }
         engine.pause()
+        hasResumableUtterance = true
         state = .paused
         savePosition(force: true)
         updateNowPlaying()
     }
 
     func stop() {
-        engine.stop()
-        speakToken += 1
-        state = .stopped
+        guard let position = currentPosition else { return }
         cancelSleepTimer()
-        savePosition(force: true)
+        apply(cursor: position, transport: .pause)
     }
 
-    // MARK: - Navigation
+    // MARK: - Navigation (all boundary-safe via BookNavigator)
 
-    func nextSentence() { step(by: 1) }
-    func previousSentence() { step(by: -1) }
+    func nextSentence() {
+        move { $0.nextSentence(after: $1) }
+    }
+
+    func previousSentence() {
+        move { $0.previousSentence(before: $1) }
+    }
 
     func nextParagraph() {
-        guard let position = currentPosition else { return }
-        jump(to: positionForParagraphStep(from: position, forward: true))
+        move { $0.nextParagraph(after: $1) }
     }
 
     func previousParagraph() {
-        guard let position = currentPosition else { return }
-        jump(to: positionForParagraphStep(from: position, forward: false))
+        move { $0.previousParagraph(before: $1) }
     }
 
     func nextChapter() {
-        guard let book = openBook, let position = currentPosition,
-              position.chapterIndex + 1 < book.parsed.chapters.count else { return }
-        jump(to: firstPosition(inChapter: position.chapterIndex + 1))
+        move { $0.nextChapterStart(after: $1.chapterIndex) }
     }
 
     func previousChapter() {
-        guard let position = currentPosition, position.chapterIndex > 0 else { return }
-        jump(to: firstPosition(inChapter: position.chapterIndex - 1))
+        move { $0.previousChapterStart(before: $1.chapterIndex) }
+    }
+
+    private func move(_ destination: (BookNavigator, TextPosition) -> TextPosition?) {
+        guard let navigator, let position = currentPosition else { return }
+        guard let target = destination(navigator, navigator.clamp(position)) else { return }
+        apply(cursor: target, transport: .stay, isUserJump: true)
     }
 
     func jumpToChapter(_ index: Int, fragment: String? = nil) {
-        guard let book = openBook, book.parsed.chapters.indices.contains(index) else { return }
-        var target = firstPosition(inChapter: index)
-        if let fragment {
+        guard let navigator, let book = openBook else { return }
+        var target = navigator.chapterStart(index)
+        if let fragment, book.parsed.chapters.indices.contains(index) {
             let blocks = book.parsed.chapters[index].blocks
             if let blockIndex = blocks.firstIndex(where: { $0.anchorIDs.contains(fragment) }) {
                 target = TextPosition(chapterIndex: index, blockIndex: blockIndex, sentenceIndex: 0)
             }
         }
-        jump(to: target)
+        guard let target else { return }
+        apply(cursor: target, transport: .stay, isUserJump: true)
     }
 
-    /// Reposition (from a tap, search result, or bookmark). Keeps playing if
-    /// currently playing; otherwise just moves the position marker.
+    /// Reposition from a sentence tap, search result, or bookmark.
     func jump(to position: TextPosition) {
-        guard let book = openBook, isValid(position: position, in: book.parsed) else { return }
-        let wasPlaying = state == .playing
-        engine.stop()
-        speakToken += 1
-        currentPosition = enrich(position)
-        buildQueue(forChapter: position.chapterIndex)
-        chapterItemIndex = nearestItemIndex(for: position)
-        scrollRequestID += 1
-        savePosition()
-        if wasPlaying {
-            speakCurrentItem()
-        } else if state == .paused {
-            state = .stopped
-        }
-        updateNowPlaying()
+        apply(cursor: position, transport: .stay, isUserJump: true)
     }
 
-    /// Returns to the sentence currently loaded in the player (for the
-    /// "return to playback location" affordance).
+    /// Reposition and start playing ("Read From Here").
+    func playFrom(_ position: TextPosition) {
+        apply(cursor: position, transport: .play, isUserJump: true)
+    }
+
+    /// Scroll the reader back to the cursor without changing anything.
     func revealCurrentPosition() {
         scrollRequestID += 1
     }
 
-    private func step(by delta: Int) {
-        guard openBook != nil else { return }
-        let target = chapterItemIndex + delta
-        if target < 0 {
-            // Cross into the previous chapter's last sentence.
-            guard let position = currentPosition, position.chapterIndex > 0 else { return }
-            let previousChapter = position.chapterIndex - 1
-            buildQueue(forChapter: previousChapter)
-            chapterItemIndex = max(chapterItems.count - 1, 0)
-            afterStep()
-            return
+    // MARK: - Settings reactions
+
+    /// Voice or rate changed. Safe in every state: playing restarts the
+    /// current sentence with the new parameters; paused discards the stale
+    /// utterance but stays paused at the cursor; stopped does nothing.
+    func voiceOrRateDidChange() {
+        guard let position = currentPosition else { return }
+        switch state {
+        case .playing:
+            apply(cursor: position, transport: .play)
+        case .paused:
+            apply(cursor: position, transport: .pause)
+        case .stopped:
+            break
         }
-        if target >= chapterItems.count {
-            guard let position = currentPosition, let book = openBook,
-                  position.chapterIndex + 1 < book.parsed.chapters.count else { return }
-            buildQueue(forChapter: position.chapterIndex + 1)
-            chapterItemIndex = 0
-            afterStep()
-            return
-        }
-        chapterItemIndex = target
-        afterStep()
     }
 
-    private func afterStep() {
-        let wasPlaying = state == .playing
-        engine.stop()
-        speakToken += 1
-        currentPosition = chapterItems.indices.contains(chapterItemIndex)
-            ? chapterItems[chapterItemIndex].position
-            : currentPosition
-        savePosition()
-        if wasPlaying {
-            speakCurrentItem()
-        } else if state == .paused {
-            state = .stopped
-        }
-        updateNowPlaying()
-    }
-
-    private func positionForParagraphStep(from position: TextPosition, forward: Bool) -> TextPosition {
-        guard let book = openBook else { return position }
-        let chapters = book.parsed.chapters
-        var chapterIndex = position.chapterIndex
-        var blockIndex = position.blockIndex
-
-        func blockHasSentences(_ c: Int, _ b: Int) -> Bool {
-            chapters.indices.contains(c) && chapters[c].blocks.indices.contains(b)
-                && !chapters[c].blocks[b].sentences.isEmpty
-        }
-
-        repeat {
-            if forward {
-                blockIndex += 1
-                if blockIndex >= chapters[chapterIndex].blocks.count {
-                    guard chapterIndex + 1 < chapters.count else { return position }
-                    chapterIndex += 1
-                    blockIndex = 0
-                }
-            } else {
-                blockIndex -= 1
-                if blockIndex < 0 {
-                    guard chapterIndex > 0 else { return position }
-                    chapterIndex -= 1
-                    blockIndex = max(chapters[chapterIndex].blocks.count - 1, 0)
-                }
-            }
-        } while !blockHasSentences(chapterIndex, blockIndex)
-
-        return TextPosition(chapterIndex: chapterIndex, blockIndex: blockIndex, sentenceIndex: 0)
+    /// Skip settings or pronunciation rules changed: rebuild the queue with
+    /// the same cursor.
+    func speechContentDidChange() {
+        guard let position = currentPosition else { return }
+        queueChapterIndex = -1 // force rebuild
+        apply(cursor: position, transport: .stay)
     }
 
     // MARK: - Speaking
 
-    private func speakCurrentItem() {
-        guard let settings else { return }
-        // Skip over items with nothing speakable.
-        while chapterItems.indices.contains(chapterItemIndex),
-              chapterItems[chapterItemIndex].speechText.isEmpty {
-            chapterItemIndex += 1
-        }
-        guard chapterItems.indices.contains(chapterItemIndex) else {
-            advanceChapterOrStop()
+    /// Speaks the sentence at the cursor, skipping forward over unspeakable
+    /// items. Ends the chapter (transition/stop) when nothing speakable remains.
+    private func speakCursor() {
+        guard let settings, let position = currentPosition else { return }
+        guard let startIndex = queueBuilder.itemIndex(for: position, in: chapterItems),
+              let speakableIndex = queueBuilder.firstSpeakableIndex(from: startIndex, in: chapterItems)
+        else {
+            advancePastChapterEnd()
             return
         }
-        let item = chapterItems[chapterItemIndex]
+        let item = chapterItems[speakableIndex]
         currentPosition = item.position
         state = .playing
-        speakToken += 1
+        hasResumableUtterance = false
         let (voice, _) = SpeechEngine.resolveVoice(identifier: settings.voiceIdentifier)
-        engine.speak(item.speechText, voice: voice, rateMultiplier: settings.speechRate, token: speakToken)
+        inFlightSessionID = engine.speak(item.speechText, voice: voice, rateMultiplier: settings.speechRate)
         savePosition()
         updateNowPlaying()
     }
 
-    private func utteranceFinished(token: Int) {
-        guard token == speakToken, state == .playing else { return }
-        chapterItemIndex += 1
-        if chapterItemIndex >= chapterItems.count {
-            advanceChapterOrStop()
+    private func utteranceFinished(sessionID: Int) {
+        guard sessionID == inFlightSessionID else { return }
+        inFlightSessionID = nil
+        guard state == .playing, let navigator, let position = currentPosition else { return }
+        if let next = navigator.nextSentence(after: position) {
+            if next.chapterIndex != position.chapterIndex {
+                advancePastChapterEnd()
+            } else {
+                apply(cursor: next, transport: .play)
+            }
         } else {
-            speakCurrentItem()
+            // End of book.
+            state = .stopped
+            savePosition(force: true)
+            updateNowPlaying()
         }
     }
 
-    private func advanceChapterOrStop() {
-        guard let book = openBook, let settings, let position = currentPosition else {
+    private func advancePastChapterEnd() {
+        guard let navigator, let settings, let position = currentPosition else {
             state = .stopped
             return
         }
-        let nextChapter = queueChapterIndex + 1
         if stopAtChapterEnd {
             stopAtChapterEnd = false
             sleepTimerActive = nil
-            state = .stopped
-            savePosition(force: true)
+            apply(cursor: position, transport: .pause)
             return
         }
-        guard settings.autoContinueChapters, nextChapter < book.parsed.chapters.count else {
-            state = .stopped
-            savePosition(force: true)
-            _ = position
+        guard settings.autoContinueChapters,
+              let next = navigator.nextChapterStart(after: position.chapterIndex)
+        else {
+            apply(cursor: position, transport: .pause)
             return
         }
-        buildQueue(forChapter: nextChapter)
-        chapterItemIndex = 0
-        speakCurrentItem()
+        apply(cursor: next, transport: .play)
     }
 
     // MARK: - Queue
 
-    /// Rebuilds the sentence queue for a chapter using current skip settings
-    /// and pronunciation rules. Call after settings change, too.
-    func buildQueue(forChapter chapterIndex: Int) {
+    private func rebuildQueueIfNeeded(forChapter chapterIndex: Int) {
+        guard queueChapterIndex != chapterIndex else { return }
         guard let book = openBook, let settings, let appModel,
               book.parsed.chapters.indices.contains(chapterIndex) else { return }
-        let chapter = book.parsed.chapters[chapterIndex]
-        let rules = appModel.effectiveRules(for: book.record)
-        let skip = settings.skipSettings
-
-        var items: [SpeechItem] = []
-        for (blockIndex, block) in chapter.blocks.enumerated() {
-            let blockSkipped = preprocessor.shouldSkipBlock(block, settings: skip)
-            for (sentenceIndex, sentence) in block.sentences.enumerated() {
-                let position = TextPosition(
-                    chapterIndex: chapterIndex,
-                    blockIndex: blockIndex,
-                    sentenceIndex: sentenceIndex,
-                    chapterHref: chapter.href,
-                    sentencePrefix: String(sentence.text.prefix(48))
-                )
-                let speech = blockSkipped ? nil : preprocessor.speechText(
-                    for: sentence, in: block, settings: skip, pronunciationRules: rules
-                )
-                items.append(SpeechItem(position: position, speechText: speech ?? ""))
-            }
-        }
-        chapterItems = items
+        chapterItems = queueBuilder.buildItems(
+            for: book.parsed.chapters[chapterIndex],
+            settings: settings.skipSettings,
+            pronunciationRules: appModel.effectiveRules(for: book.record)
+        )
         queueChapterIndex = chapterIndex
-    }
-
-    /// Rebuild after skip settings / pronunciation changes, preserving position.
-    func rebuildCurrentQueue() {
-        guard let position = currentPosition else { return }
-        let wasPlaying = state == .playing
-        if wasPlaying {
-            engine.stop()
-            speakToken += 1
-        }
-        buildQueue(forChapter: position.chapterIndex)
-        chapterItemIndex = nearestItemIndex(for: position)
-        if wasPlaying {
-            speakCurrentItem()
-        }
-    }
-
-    /// Restart the current sentence with new voice/rate settings.
-    func applyVoiceOrRateChange() {
-        guard state == .playing else { return }
-        speakCurrentItem()
-    }
-
-    private func nearestItemIndex(for position: TextPosition) -> Int {
-        if let exact = chapterItems.firstIndex(where: {
-            $0.position.blockIndex == position.blockIndex && $0.position.sentenceIndex == position.sentenceIndex
-        }) {
-            return exact
-        }
-        // Fall back to the first sentence at or after the block.
-        return chapterItems.firstIndex { $0.position.blockIndex >= position.blockIndex } ?? 0
     }
 
     // MARK: - Position persistence
@@ -425,14 +391,8 @@ final class PlayerModel {
         return position
     }
 
-    private func isValid(position: TextPosition, in book: ParsedBook) -> Bool {
-        book.chapters.indices.contains(position.chapterIndex)
-            && book.chapters[position.chapterIndex].blocks.indices.contains(position.blockIndex)
-    }
-
-    /// Best-effort recovery when stored indices no longer resolve
-    /// (e.g. after a parser change): find the chapter by href, else start over.
-    private func recover(position: TextPosition, in book: ParsedBook) -> TextPosition {
+    /// Best-effort recovery when stored indices no longer resolve.
+    private func recover(position: TextPosition, in book: ParsedBook, navigator: BookNavigator) -> TextPosition {
         if let href = position.chapterHref,
            let chapter = book.chapters.first(where: { $0.href == href }) {
             if let prefix = position.sentencePrefix {
@@ -443,16 +403,9 @@ final class PlayerModel {
                     }
                 }
             }
-            return TextPosition(chapterIndex: chapter.index, blockIndex: 0, sentenceIndex: 0)
+            return navigator.chapterStart(chapter.index) ?? .start
         }
-        return .start
-    }
-
-    private func firstPosition(inChapter index: Int) -> TextPosition {
-        guard let book = openBook, book.parsed.chapters.indices.contains(index) else { return .start }
-        let blocks = book.parsed.chapters[index].blocks
-        let blockIndex = blocks.firstIndex { !$0.sentences.isEmpty } ?? 0
-        return TextPosition(chapterIndex: index, blockIndex: blockIndex, sentenceIndex: 0)
+        return navigator.clamp(position)
     }
 
     var progress: Double {
@@ -472,7 +425,6 @@ final class PlayerModel {
         return Double(cumulativeSentences[position.chapterIndex] + within) / Double(totalSentences)
     }
 
-    /// Saves at most every few seconds unless forced (pause/stop/quit).
     private func savePosition(force: Bool = false) {
         guard let appModel, let book = openBook, let position = currentPosition else { return }
         if !force, Date.now.timeIntervalSince(lastSavedPositionDate) < 3 { return }
@@ -482,7 +434,6 @@ final class PlayerModel {
 
     // MARK: - Bookmarks
 
-    /// Adds a bookmark at the given position (default: current playback position).
     func addBookmark(at position: TextPosition? = nil, note: String = "") {
         guard let appModel, let book = openBook else { return }
         let target = position ?? currentPosition ?? .start
@@ -544,7 +495,7 @@ final class PlayerModel {
         }
     }
 
-    // MARK: - macOS media integration (best effort; app never depends on it)
+    // MARK: - macOS media integration (best effort)
 
     private func configureRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()

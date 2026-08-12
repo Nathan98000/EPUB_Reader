@@ -14,6 +14,12 @@ required.
   and reading progress at a glance
 - **Reader** — clean, serif, distraction-free chapter view with adjustable
   text size, reader width, and light/dark/system appearance
+- **Two reading modes** — a continuous scrolling view and a genuinely
+  paginated Paged mode with page-turn transitions; both share the same
+  semantic reading position, so switching preserves your place
+- **Follow Narration** — optionally keep the spoken passage in view
+  automatically (scrolling or page-advancing); turn it off to browse freely
+  while listening
 - **Local text-to-speech** — Apple's on-device voices via
   `AVSpeechSynthesizer`; pick any installed voice, 0.5×–4× speed
 - **Synchronized highlighting** — sentence or paragraph highlighting follows
@@ -74,6 +80,18 @@ corpus testing and debugging imperfect books):
 
 ```bash
 swift run EPUBSmoke path/to/book.epub
+```
+
+(`EPUBSmoke book.epub --import` adds the book to the app's library — quit the
+app first, since the app also writes `library.json`.)
+
+An end-to-end playback self-test drives the real speech engine (silently)
+through play, mid-speech speed/voice changes, all navigation controls, pause
+semantics, and persistence, then writes assertions to
+`/tmp/epubreader-selftest.log`:
+
+```bash
+"dist/EPUB Reader.app/Contents/MacOS/EPUB Reader" --open-first-book --self-test --silent-tts
 ```
 
 ## Keyboard shortcuts
