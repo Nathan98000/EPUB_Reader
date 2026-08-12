@@ -27,7 +27,8 @@ struct PagedReaderView: View {
             let pageHeight = max(geometry.size.height - 72, 200)
 
             ZStack {
-                if layout.pages.indices.contains(pageIndex) {
+                // Render only a layout computed for the chapter on screen.
+                if layout.chapterIndex == chapter.index, layout.pages.indices.contains(pageIndex) {
                     PageColumn(
                         chapter: chapter,
                         blockIndices: layout.pages[pageIndex],
@@ -116,34 +117,29 @@ struct PagedReaderView: View {
         if CommandLine.arguments.contains("--debug-paged") {
             FileHandle.standardError.write(Data("[paged] relayout chapter=\(chapter.index) heights=\(heights.count)/\(chapter.blocks.count) pageHeight=\(pageHeight)\n".utf8))
         }
-        guard heights.count >= chapter.blocks.count, pageHeight > 0 else { return }
-        var pages: [[Int]] = []
-        var current: [Int] = []
-        var used = 0.0
-        for blockIndex in chapter.blocks.indices {
-            let height = heights[blockIndex] ?? 0
-            let needed = current.isEmpty ? height : height + blockSpacing
-            if !current.isEmpty, used + needed > pageHeight {
-                pages.append(current)
-                current = [blockIndex]
-                used = height
-            } else {
-                current.append(blockIndex)
-                used += needed
-            }
+        // Measurement completes asynchronously; by the time it lands, the
+        // displayed chapter may have changed (e.g. the restored reading
+        // position arriving right after launch). Never install a layout for a
+        // chapter that is no longer on screen — rendering chapter B with
+        // chapter A's page indices was the launch-crash regression.
+        guard chapter.index == chapterIndex else { return }
+        let pages = ChapterPaginator.paginate(
+            blockHeights: heights,
+            blockCount: chapter.blocks.count,
+            pageHeight: pageHeight,
+            spacing: blockSpacing
+        )
+        guard !pages.isEmpty else { return }
+        layout = PageLayout(
+            chapterIndex: chapter.index,
+            pages: pages,
+            pageOfBlock: ChapterPaginator.pageMap(of: pages)
+        )
+        if !layout.pages.indices.contains(pageIndex) {
+            pageIndex = max(layout.pages.count - 1, 0)
         }
-        if !current.isEmpty { pages.append(current) }
-        layout = PageLayout(pages: pages, pageOfBlock: Self.pageMap(of: pages))
         // Keep showing the cursor's page after a relayout.
         showCursorPage(animated: false)
-    }
-
-    private static func pageMap(of pages: [[Int]]) -> [Int: Int] {
-        var map: [Int: Int] = [:]
-        for (pageIndex, blocks) in pages.enumerated() {
-            for block in blocks { map[block] = pageIndex }
-        }
-        return map
     }
 
     // MARK: - Page turning
@@ -176,6 +172,7 @@ struct PagedReaderView: View {
     private func followPlayback(to position: TextPosition?) {
         guard settings.followNarration,
               let position, position.chapterIndex == chapterIndex,
+              layout.chapterIndex == chapterIndex,
               let target = layout.pageOfBlock[position.blockIndex],
               target != pageIndex
         else { return }
@@ -186,6 +183,7 @@ struct PagedReaderView: View {
     private func showCursorPage(animated: Bool) {
         guard let position = player.currentPosition,
               position.chapterIndex == chapterIndex,
+              layout.chapterIndex == chapterIndex,
               let target = layout.pageOfBlock[position.blockIndex],
               target != pageIndex
         else { return }
@@ -197,8 +195,10 @@ struct PagedReaderView: View {
     }
 }
 
-/// Result of a pagination pass.
+/// Result of a pagination pass. `chapterIndex` records which chapter the
+/// page indices were computed for; consumers must not apply it to any other.
 private struct PageLayout {
+    var chapterIndex: Int = -1
     var pages: [[Int]] = []
     var pageOfBlock: [Int: Int] = [:]
 }
@@ -212,7 +212,9 @@ private struct PageColumn: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: blockSpacing) {
-            ForEach(blockIndices, id: \.self) { blockIndex in
+            // Defensive filter: a stale index must never trap, even if a new
+            // layout/chapter mismatch is ever reintroduced upstream.
+            ForEach(blockIndices.filter { chapter.blocks.indices.contains($0) }, id: \.self) { blockIndex in
                 BlockView(
                     block: chapter.blocks[blockIndex],
                     blockIndex: blockIndex,
