@@ -44,10 +44,10 @@ struct PlaybackBar: View {
         .frame(minWidth: 100, maxWidth: 220, alignment: .leading)
     }
 
+    /// TOC-entry accurate: inside omnibus spine files this tracks the actual
+    /// chapter being narrated, not the file's first chapter.
     private var currentChapterTitle: String {
-        guard let index = player.currentPosition?.chapterIndex,
-              openBook.parsed.chapters.indices.contains(index) else { return "" }
-        return openBook.parsed.chapters[index].title
+        player.currentSectionTitle
     }
 
     private var transport: some View {

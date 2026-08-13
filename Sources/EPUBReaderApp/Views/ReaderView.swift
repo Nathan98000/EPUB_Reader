@@ -18,7 +18,13 @@ struct ReaderView: View {
             } detail: {
                 ReaderContentView(openBook: openBook)
                     .safeAreaInset(edge: .bottom) {
-                        PlaybackBar(openBook: openBook)
+                        VStack(spacing: 6) {
+                            if uiState.pendingSelection != nil {
+                                PendingSelectionHint()
+                            }
+                            PlaybackBar(openBook: openBook)
+                        }
+                        .animation(.easeInOut(duration: 0.18), value: uiState.pendingSelection != nil)
                     }
             }
             .navigationTitle(openBook.record.title)
@@ -64,6 +70,7 @@ struct ReaderView: View {
                 .help("Back to Library")
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            TypeControlsButton()
             BookmarksMenu()
             Button("Find in Book", systemImage: "magnifyingglass") {
                 uiState.showingSearch = true
@@ -84,25 +91,48 @@ struct ReaderView: View {
 
 struct TOCSidebar: View {
     let openBook: OpenBook
+    @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
 
     private var currentChapterIndex: Int? {
         player.currentPosition?.chapterIndex
     }
 
+    /// Precise current entry (anchor-resolved), for highlight and auto-scroll.
+    private var currentEntryID: Int? {
+        player.currentTOCEntry?.id
+    }
+
     var body: some View {
-        List {
-            Section("Contents") {
-                if openBook.parsed.tableOfContents.isEmpty {
-                    // No nav document: fall back to spine chapters.
-                    ForEach(openBook.parsed.chapters, id: \.index) { chapter in
-                        chapterRow(title: chapter.title, depth: 0, chapterIndex: chapter.index, fragment: nil)
-                    }
-                } else {
-                    ForEach(openBook.parsed.tableOfContents) { entry in
-                        chapterRow(title: entry.title, depth: entry.depth, chapterIndex: entry.chapterIndex, fragment: entry.fragment)
+        ScrollViewReader { proxy in
+            List {
+                Section("Contents") {
+                    if openBook.parsed.tableOfContents.isEmpty {
+                        // No nav document: fall back to spine chapters.
+                        ForEach(openBook.parsed.chapters, id: \.index) { chapter in
+                            chapterRow(title: chapter.title, depth: 0, chapterIndex: chapter.index, fragment: nil, isCurrent: chapter.index == currentChapterIndex)
+                                .id("spine-\(chapter.index)")
+                        }
+                    } else {
+                        ForEach(openBook.parsed.tableOfContents) { entry in
+                            chapterRow(title: entry.title, depth: entry.depth, chapterIndex: entry.chapterIndex, fragment: entry.fragment, isCurrent: entry.id == currentEntryID)
+                                .id("toc-\(entry.id)")
+                        }
                     }
                 }
+            }
+            .onAppear {
+                scrollToCurrent(proxy: proxy)
+            }
+            .onChange(of: currentEntryID) {
+                // Follow narration through the contents list only when the
+                // reader itself is following (Auto-Advance).
+                if settings.autoAdvance {
+                    scrollToCurrent(proxy: proxy)
+                }
+            }
+            .onChange(of: player.scrollRequestID) {
+                scrollToCurrent(proxy: proxy)
             }
         }
         .listStyle(.sidebar)
@@ -122,9 +152,16 @@ struct TOCSidebar: View {
         }
     }
 
+    private func scrollToCurrent(proxy: ScrollViewProxy) {
+        if let currentEntryID {
+            proxy.scrollTo("toc-\(currentEntryID)", anchor: .center)
+        } else if let currentChapterIndex, openBook.parsed.tableOfContents.isEmpty {
+            proxy.scrollTo("spine-\(currentChapterIndex)", anchor: .center)
+        }
+    }
+
     @ViewBuilder
-    private func chapterRow(title: String, depth: Int, chapterIndex: Int?, fragment: String?) -> some View {
-        let isCurrent = chapterIndex != nil && chapterIndex == currentChapterIndex && fragment == nil
+    private func chapterRow(title: String, depth: Int, chapterIndex: Int?, fragment: String?, isCurrent: Bool) -> some View {
         Button {
             if let chapterIndex {
                 player.jumpToChapter(chapterIndex, fragment: fragment)
@@ -145,5 +182,8 @@ struct TOCSidebar: View {
         .buttonStyle(.plain)
         .disabled(chapterIndex == nil)
         .foregroundStyle(chapterIndex == nil ? .secondary : .primary)
+        .listRowBackground(
+            isCurrent ? Color.accentColor.opacity(0.12) : nil
+        )
     }
 }

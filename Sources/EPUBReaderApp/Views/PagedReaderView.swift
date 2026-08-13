@@ -172,15 +172,25 @@ struct PagedReaderView: View {
             measurer.height(blockIndex: blockIndex, sentences: sentences)
         }
         guard !pages.isEmpty else { return }
+        if !hasRevealedInitialPage {
+            // Set the page BEFORE the layout becomes renderable, so the very
+            // first painted page is the cursor's page (no page-1 flash when
+            // opening at a saved position).
+            hasRevealedInitialPage = true
+            if let position = player.currentPosition,
+               position.chapterIndex == chapter.index,
+               let target = ChapterPaginator.pageIndex(of: position, in: pages) {
+                displayedPage = target
+            } else {
+                displayedPage = 0
+            }
+            layout = PageLayoutState(chapterIndex: chapter.index, pages: pages)
+            return
+        }
         layout = PageLayoutState(chapterIndex: chapter.index, pages: pages)
         // A fresh layout must immediately re-resolve the cursor's page:
         // asynchronous pagination may finish after playback has advanced.
-        if !hasRevealedInitialPage {
-            hasRevealedInitialPage = true
-            reconcile(userInitiated: true)
-        } else {
-            reconcile(userInitiated: false, clampOnly: !settings.autoAdvance)
-        }
+        reconcile(userInitiated: false, clampOnly: !settings.autoAdvance)
     }
 
     // MARK: - Page display reconciliation (single decision point)

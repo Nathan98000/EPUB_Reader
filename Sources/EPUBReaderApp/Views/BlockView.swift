@@ -49,6 +49,13 @@ struct BlockView: View {
             }
             .textSelection(.enabled)
             .tint(.primary) // sentence links render as ordinary text
+            // VoiceOver: one element per block (per-sentence links would make
+            // traversal a stop-per-sentence slog), with the pointer-only
+            // interactions exposed as custom actions.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(block.text)
+            .accessibilityAction(named: "Read From Here", readFromHere)
+            .accessibilityAction(named: "Bookmark This Paragraph", bookmarkHere)
     }
 
     private var font: Font {

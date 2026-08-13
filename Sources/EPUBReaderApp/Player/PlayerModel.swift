@@ -61,6 +61,7 @@ final class PlayerModel {
     private var openBook: OpenBook?
     private var settings: AppSettings?
     private var navigator: BookNavigator?
+    private var tocResolver: TOCResolver?
 
     /// Speech queue for the cursor's chapter (1 item per visible sentence).
     private var chapterItems: [SpeechItem] = []
@@ -84,6 +85,7 @@ final class PlayerModel {
         self.settings = settings
         let navigator = BookNavigator(book: openBook.parsed)
         self.navigator = navigator
+        tocResolver = TOCResolver(book: openBook.parsed)
 
         progressCalculator = ProgressCalculator(chapters: openBook.parsed.chapters)
 
@@ -128,6 +130,7 @@ final class PlayerModel {
         appModel = nil
         openBook = nil
         navigator = nil
+        tocResolver = nil
         chapterItems = []
         queueChapterIndex = -1
         currentPosition = nil
@@ -490,6 +493,20 @@ final class PlayerModel {
         return navigator.clamp(position)
     }
 
+    /// The TOC entry whose section contains the cursor — the correct label
+    /// when a spine document holds many TOC chapters (omnibus files).
+    var currentTOCEntry: TOCEntry? {
+        guard let position = currentPosition else { return nil }
+        return tocResolver?.entry(for: position)
+    }
+
+    /// Display title for the cursor's section (TOC-entry accurate, with
+    /// spine-chapter fallback).
+    var currentSectionTitle: String {
+        guard let position = currentPosition, let book = openBook else { return "" }
+        return tocResolver?.title(for: position, in: book.parsed) ?? ""
+    }
+
     /// Displayed progress under the user's selected scope. Purely semantic
     /// (sentence counts + section classification) — independent of window
     /// size, font size, or pagination mode. Switching scope never moves the
@@ -625,8 +642,10 @@ final class PlayerModel {
             MPMediaItemPropertyArtist: book.record.author,
             MPNowPlayingInfoPropertyPlaybackRate: state == .playing ? 1.0 : 0.0,
         ]
-        if book.parsed.chapters.indices.contains(position.chapterIndex) {
-            info[MPMediaItemPropertyAlbumTitle] = book.parsed.chapters[position.chapterIndex].title
+        _ = position
+        let sectionTitle = currentSectionTitle
+        if !sectionTitle.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = sectionTitle
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = state == .playing ? .playing : .paused
