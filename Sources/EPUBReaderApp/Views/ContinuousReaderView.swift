@@ -13,6 +13,7 @@ struct ContinuousReaderView: View {
     let openBook: OpenBook
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Block frames in the scroll view's bounds coordinate space.
     @State private var blockFrames: [Int: CGRect] = [:]
@@ -66,6 +67,9 @@ struct ContinuousReaderView: View {
                 .frame(maxWidth: .infinity)
             }
             .coordinateSpace(name: Self.scrollSpace)
+            // Solid scroll-edge under the title bar: with the default soft
+            // edge, large headings ghost through the window title.
+            .modifier(HardTopScrollEdge())
             .onPreferenceChange(BlockFramesKey.self) { frames in
                 blockFrames.merge(frames) { _, new in new }
             }
@@ -93,7 +97,19 @@ struct ContinuousReaderView: View {
                 proxy.scrollTo(-1, anchor: .top)
             }
             .task {
-                scrollToCursor(proxy: proxy, animated: false)
+                // Initial reveal: a single immediate scroll can no-op while
+                // the lazy content is still materializing (restored positions
+                // deep in a chapter land at the top instead). Retry briefly
+                // until the cursor block reports a frame.
+                for attempt in 0..<5 {
+                    scrollToCursor(proxy: proxy, animated: false)
+                    try? await Task.sleep(for: .milliseconds(attempt == 0 ? 150 : 350))
+                    if let position = player.currentPosition,
+                       position.chapterIndex == chapterIndex,
+                       blockFrames[position.blockIndex] != nil {
+                        break
+                    }
+                }
             }
         }
         .onAppear(perform: installScrollMonitor)
@@ -121,7 +137,7 @@ struct ContinuousReaderView: View {
         let viewport = CGRect(origin: .zero, size: viewportSize)
         guard viewportSize.height > 0 else { return }
         if ScrollFollowPolicy.shouldScroll(blockFrame: blockFrames[position.blockIndex], viewport: viewport) {
-            withAnimation(.easeInOut(duration: 0.3)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
                 proxy.scrollTo(position.blockIndex, anchor: UnitPoint(x: 0, y: 0.25))
             }
         }
@@ -132,7 +148,7 @@ struct ContinuousReaderView: View {
     private func scrollToCursor(proxy: ScrollViewProxy, animated: Bool) {
         guard let position = player.currentPosition, position.chapterIndex == chapterIndex else { return }
         lastManualScroll = .distantPast
-        withAnimation(animated ? .easeInOut(duration: 0.3) : nil) {
+        withAnimation(animated && !reduceMotion ? .easeInOut(duration: 0.3) : nil) {
             proxy.scrollTo(position.blockIndex, anchor: UnitPoint(x: 0, y: 0.25))
         }
     }
@@ -152,6 +168,18 @@ struct ContinuousReaderView: View {
             NSEvent.removeMonitor(scrollMonitor)
         }
         scrollMonitor = nil
+    }
+}
+
+/// Opaque top scroll-edge on macOS 26+ (where the default soft edge lets
+/// large headings ghost through the window title); no-op on macOS 15.
+struct HardTopScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.hard, for: .top)
+        } else {
+            content
+        }
     }
 }
 

@@ -28,6 +28,28 @@ do {
     print("Chapters:  \(book.chapters.count)")
     print("Sentences: \(book.totalSentenceCount)")
     print("TOC entries: \(book.tableOfContents.count)")
+
+    // Fragment-anchor resolution: TOC entries that point inside a document
+    // only navigate correctly if some block carries the target anchor id.
+    var fragmentTotal = 0
+    var fragmentResolved = 0
+    var unresolvedSamples: [String] = []
+    for entry in book.tableOfContents {
+        guard let fragment = entry.fragment, let chapterIndex = entry.chapterIndex else { continue }
+        fragmentTotal += 1
+        let blocks = book.chapters[chapterIndex].blocks
+        if blocks.contains(where: { $0.anchorIDs.contains(fragment) }) {
+            fragmentResolved += 1
+        } else if unresolvedSamples.count < 5 {
+            unresolvedSamples.append("\(entry.title) → #\(fragment)")
+        }
+    }
+    if fragmentTotal > 0 {
+        print("TOC fragments resolved: \(fragmentResolved)/\(fragmentTotal)")
+        for sample in unresolvedSamples {
+            print("  unresolved: \(sample)")
+        }
+    }
     print()
 
     for chapter in book.chapters {

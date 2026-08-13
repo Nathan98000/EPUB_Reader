@@ -1,14 +1,19 @@
+import EPUBCore
 import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
+    @Environment(UIState.self) private var uiState
 
     var body: some View {
         @Bindable var appModel = appModel
         Group {
             content
+        }
+        .onChange(of: settings.appearance, initial: true) {
+            NSApp.appearance = settings.appearance.nsAppearance
         }
         .task {
             // Developer/testing hooks: open a book on launch
@@ -32,6 +37,19 @@ struct RootView: View {
             if CommandLine.arguments.contains("--auto-play") {
                 try? await Task.sleep(for: .seconds(2))
                 player.play()
+            }
+            // Dev hook: render the pending (click-once) selection a few
+            // sentences past the cursor, for visual inspection.
+            if CommandLine.arguments.contains("--preview-pending") {
+                try? await Task.sleep(for: .seconds(3))
+                if let cursor = player.currentPosition, let book = appModel.openBook {
+                    var target = cursor
+                    let navigator = BookNavigator(book: book.parsed)
+                    for _ in 0..<2 {
+                        target = navigator.nextSentence(after: target) ?? target
+                    }
+                    uiState.setPendingSelection(target)
+                }
             }
         }
     }

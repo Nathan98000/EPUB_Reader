@@ -33,6 +33,7 @@ struct BookGridItem: View {
                                     .fill(.black.opacity(0.35))
                                 ProgressView()
                                     .controlSize(.regular)
+                                    .accessibilityLabel("Opening \(book.title)")
                             }
                             .transition(.opacity)
                         }

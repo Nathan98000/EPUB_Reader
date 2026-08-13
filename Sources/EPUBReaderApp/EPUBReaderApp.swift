@@ -23,6 +23,7 @@ struct EPUBReaderApp: App {
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .frame(minWidth: 760, minHeight: 520)
         }
+        .windowToolbarStyle(.unified)
         .commands {
             // Remove File > New (⌘N would otherwise be inherited).
             CommandGroup(replacing: .newItem) {}
@@ -45,6 +46,17 @@ extension AppearanceMode {
         case .system: nil
         case .light: .light
         case .dark: .dark
+        }
+    }
+
+    /// `preferredColorScheme` does not reliably retint a `Window` scene's
+    /// chrome on macOS; setting the application appearance does, and also
+    /// covers the Settings window.
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
         }
     }
 }

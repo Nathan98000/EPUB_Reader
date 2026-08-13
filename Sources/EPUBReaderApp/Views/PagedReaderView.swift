@@ -19,6 +19,7 @@ struct PagedReaderView: View {
     let openBook: OpenBook
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var layout = PageLayoutState()
     @State private var measuredHeights: [Int: Double] = [:]
@@ -101,6 +102,7 @@ struct PagedReaderView: View {
                 // trigger relayout, but drop the stale layout immediately.
                 layout = PageLayoutState()
             }
+            .modifier(HardTopScrollEdge())
         }
         .onChange(of: player.currentPosition) {
             reconcile(userInitiated: false)
@@ -228,11 +230,16 @@ struct PagedReaderView: View {
     }
 
     /// The page state updates immediately; only the visual transition
-    /// animates, so narration is never delayed by the animation.
+    /// animates, so narration is never delayed by the animation. Respects
+    /// Reduce Motion by switching pages without the push animation.
     private func turn(to newIndex: Int) {
         turnDirection = newIndex > displayedPage ? .trailing : .leading
-        withAnimation(.easeInOut(duration: 0.25)) {
+        if reduceMotion {
             displayedPage = newIndex
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                displayedPage = newIndex
+            }
         }
     }
 }

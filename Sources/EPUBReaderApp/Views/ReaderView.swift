@@ -22,6 +22,9 @@ struct ReaderView: View {
                     }
             }
             .navigationTitle(openBook.record.title)
+            // Reader text scrolls beneath the title bar; without an explicit
+            // toolbar background it bleeds through the window title.
+            .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
             .focusedSceneValue(\.readerCommands, ReaderCommandContext(
                 player: player,
                 uiState: uiState,
@@ -105,9 +108,16 @@ struct TOCSidebar: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             if player.state != .stopped {
-                Button("Return to Playback", systemImage: "waveform", action: player.revealCurrentPosition)
-                    .buttonStyle(.borderless)
-                    .padding(8)
+                // A real bar, not a floating label: without a background this
+                // rendered directly over the bottom TOC rows.
+                VStack(spacing: 0) {
+                    Divider()
+                    Button("Return to Playback", systemImage: "waveform", action: player.revealCurrentPosition)
+                        .buttonStyle(.borderless)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                }
+                .background(.bar)
             }
         }
     }
