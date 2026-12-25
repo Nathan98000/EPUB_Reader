@@ -6,11 +6,16 @@ struct RootView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(PlayerModel.self) private var player
     @Environment(UIState.self) private var uiState
+    @Environment(\.openWindow) private var openWindow
+    let fileOpenInbox: FileOpenInbox
 
     var body: some View {
         @Bindable var appModel = appModel
         Group {
             content
+        }
+        .onAppear {
+            fileOpenInbox.connect(openFiles)
         }
         .onChange(of: settings.appearance, initial: true) {
             NSApp.appearance = settings.appearance.nsAppearance
@@ -52,6 +57,14 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private func openFiles(_ urls: [URL]) {
+        // The main window may be closed while Settings keeps the app alive.
+        openWindow(id: "main")
+        uiState.showingSearch = false
+        uiState.showingPronunciationSheet = false
+        Task { await appModel.openFiles(urls) }
     }
 
     private var content: some View {

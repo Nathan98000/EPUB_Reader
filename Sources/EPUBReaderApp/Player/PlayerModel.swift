@@ -80,6 +80,7 @@ final class PlayerModel {
     // MARK: - Session lifecycle
 
     func startSession(appModel: AppModel, openBook: OpenBook, settings: AppSettings) {
+        endSession()
         self.appModel = appModel
         self.openBook = openBook
         self.settings = settings
@@ -118,7 +119,10 @@ final class PlayerModel {
         }
     }
 
-    func endSession() {
+    /// Ends the session, saving its position. Pass a book ID to end it only
+    /// if that book is still the one being played.
+    func endSession(for bookID: UUID? = nil) {
+        guard let current = openBook, bookID == nil || bookID == current.record.id else { return }
         engine.stop()
         rateDebounceTask?.cancel()
         cancelSleepTimer()

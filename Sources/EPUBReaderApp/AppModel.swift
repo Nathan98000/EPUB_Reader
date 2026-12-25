@@ -16,6 +16,11 @@ final class AppModel {
     /// state and blocks duplicate open requests.
     private(set) var openingBookID: UUID?
 
+    /// Files handed over by macOS (Finder "Open With", double-click, Dock
+    /// drop) that are waiting to be imported and opened.
+    private var incomingFiles: [URL] = []
+    private var isProcessingIncomingFiles = false
+
     /// A user-visible, non-fatal notice (import errors, voice fallback, …).
     var notice: String?
 
@@ -82,6 +87,59 @@ final class AppModel {
 
     func closeBook() {
         openBook = nil
+    }
+
+    /// Opens EPUBs handed over by macOS, importing any the library doesn't
+    /// already have. Every file is imported; the last one replaces the book
+    /// being read. Requests arriving mid-import are queued.
+    func openFiles(_ urls: [URL]) async {
+        incomingFiles += urls
+        guard !isProcessingIncomingFiles else { return }
+        isProcessingIncomingFiles = true
+        defer { isProcessingIncomingFiles = false }
+
+        while !incomingFiles.isEmpty {
+            var bookToShow: UUID?
+            var failures: [String] = []
+            while !incomingFiles.isEmpty {
+                do {
+                    bookToShow = try await libraryBook(for: incomingFiles.removeFirst())
+                } catch {
+                    failures.append(error.localizedDescription)
+                }
+            }
+            if !failures.isEmpty {
+                notice = failures.joined(separator: "\n")
+            }
+            // A book clicked in the library may still be loading.
+            while openingBookID != nil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if let bookToShow, openBook?.record.id != bookToShow {
+                closeBook()
+                if let record = books.first(where: { $0.id == bookToShow }) {
+                    await open(record)
+                }
+            }
+        }
+    }
+
+    private func libraryBook(for url: URL) async throws -> UUID {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        let known = books
+        let (record, isNew) = try await Task.detached(priority: .userInitiated) {
+            let importer = BookImporter()
+            if let existing = importer.existingRecord(matching: url, in: known) {
+                return (existing, false)
+            }
+            return (try importer.importBook(from: url), true)
+        }.value
+        if isNew {
+            books.append(record)
+            saveLibrary()
+        }
+        return record.id
     }
 
     // MARK: - Record updates

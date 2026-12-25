@@ -52,6 +52,24 @@ public struct BookImporter: Sendable {
         }
     }
 
+    /// The library book whose managed copy is byte-identical to `sourceURL`,
+    /// so opening the same file again resumes it instead of duplicating it.
+    /// Prefers the most recently opened match.
+    public func existingRecord(
+        matching sourceURL: URL,
+        in records: [BookRecord],
+        booksDirectory: URL = AppPaths.books
+    ) -> BookRecord? {
+        records
+            .filter {
+                FileManager.default.contentsEqual(
+                    atPath: sourceURL.path,
+                    andPath: booksDirectory.appending(path: $0.storedFileName).path
+                )
+            }
+            .max { ($0.lastOpenedDate ?? .distantPast) < ($1.lastOpenedDate ?? .distantPast) }
+    }
+
     /// Removes the managed copies for a record. Never touches the original file.
     public func removeManagedFiles(for record: BookRecord) {
         try? FileManager.default.removeItem(at: record.storedURL)

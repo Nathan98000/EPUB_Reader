@@ -49,7 +49,9 @@ struct ReaderView: View {
                 player.startSession(appModel: appModel, openBook: openBook, settings: settings)
             }
             .onDisappear {
-                player.endSession()
+                // Scoped to this book: when another book replaces this one,
+                // its session may already be running by the time this fires.
+                player.endSession(for: openBook.record.id)
             }
             .onChange(of: settings.skipSettings) {
                 player.speechContentDidChange()

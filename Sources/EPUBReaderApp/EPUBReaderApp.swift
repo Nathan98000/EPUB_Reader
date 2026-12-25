@@ -15,7 +15,7 @@ struct EPUBReaderApp: App {
         // exactly one window — no New Window command, no window duplication,
         // and every book opens by navigating within this window.
         Window("EPUB Reader", id: "main") {
-            RootView()
+            RootView(fileOpenInbox: appDelegate.fileOpenInbox)
                 .environment(appModel)
                 .environment(settings)
                 .environment(player)
@@ -101,6 +101,14 @@ final class UIState {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let fileOpenInbox = FileOpenInbox()
+
+    /// Finder "Open With", double-click, and Dock drops. SwiftUI's
+    /// `onOpenURL` reports only the first file when several are opened.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        fileOpenInbox.receive(urls.filter(\.isFileURL))
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when launched via `swift run` (no bundle): become a real app.
         NSApp.setActivationPolicy(.regular)
